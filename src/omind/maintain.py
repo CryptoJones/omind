@@ -36,6 +36,10 @@ from omind.store import LOCK_FILENAME, SCRATCH_SUFFIX, NoteFields, OmiStore, ren
 #: Scratch-tier TTL (item #5 part 2): 7 days from LAST MODIFICATION (HAL9000's
 #: clock refinement — not creation). Expiry ARCHIVES, never deletes.
 _SCRATCH_TTL_DAYS = 7
+#: Stale project-handoff TTL (#520): archive old ``Session State *.md`` notes so
+#: month-old handoffs stop polluting large-vault context.
+_SESSION_STATE_TTL_DAYS = 30
+_SESSION_STATE_PREFIX = "session state "
 
 
 @dataclass
@@ -94,6 +98,54 @@ def _expire_scratch(omi_dir: Path, *, apply: bool) -> str:
                 store.disable_note(path.name)
     verb = "archived" if apply else "would expire"
     return f"{len(expired)} scratch note(s) {verb} (>{_SCRATCH_TTL_DAYS}d since last change)"
+
+
+def _archive_superseded(omi_dir: Path, *, apply: bool) -> str:
+    """Archive superseded notes and stale session-state handoffs (#520).
+
+    Uses soft-delete (``store.disable_note``), never unlink, so history remains
+    intact while superseded notes stop contributing tokens to proactive recall.
+    """
+    store = OmiStore(omi_dir)
+    live = store.list_notes()
+    aliases: dict[str, str] = {}
+    targets: list[str] = []
+    superseded: set[str] = set()
+    stale_states: list[str] = []
+    state_cutoff = time.time() - _SESSION_STATE_TTL_DAYS * 86_400
+
+    for summary in live:
+        filename = summary.filename
+        aliases[filename.lower()] = filename
+        aliases[Path(filename).stem.lower()] = filename
+        if summary.title.strip():
+            aliases[summary.title.strip().lower()] = filename
+        with contextlib.suppress(Exception):
+            fields = store.read_fields(filename)
+            if fields.superseded_by.strip():
+                superseded.add(filename)
+            if target := fields.supersedes.strip():
+                targets.append(target)
+        if filename.lower().startswith(_SESSION_STATE_PREFIX):
+            with contextlib.suppress(OSError):
+                if (omi_dir / filename).stat().st_mtime < state_cutoff:
+                    stale_states.append(filename)
+
+    for target in targets:
+        clean = target.strip("[]").split("|", 1)[0].split("#", 1)[0].strip().lower()
+        if resolved := aliases.get(clean):
+            superseded.add(resolved)
+
+    to_archive = sorted(superseded | set(stale_states))
+    if apply:
+        for filename in to_archive:
+            with contextlib.suppress(Exception):
+                store.disable_note(filename)
+    verb = "archived" if apply else "would archive"
+    return (
+        f"{len(superseded)} superseded note(s), {len(stale_states)} stale handoff(s) "
+        f"{verb} (>{_SESSION_STATE_TTL_DAYS}d)"
+    )
 
 
 def _sync_detail(omi_dir: Path, node_id: str) -> str:
@@ -173,9 +225,10 @@ def run(
             lambda: f"{len(consolidate.propose(omi))} merge review plan(s) proposed"
             " (propose-only; never auto-applied)",
         )
-        # Scratch expiry runs in every mode: reports what would expire on a dry
-        # run, archives on --apply. Machine-local, so it is safe outside --sync.
+        # Scratch expiry and superseded/stale archival run in every mode: report
+        # candidates on a dry run, archive (soft-delete) on --apply.
         step("expire-scratch", lambda: _expire_scratch(omi, apply=apply))
+        step("archive-superseded", lambda: _archive_superseded(omi, apply=apply))
         if apply:
             step("reindex", lambda: _reindex_detail(omi))
         if rollup:

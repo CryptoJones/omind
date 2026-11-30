@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [10.4.5] - 2026-11-30
+
+### Fixed
+- **Context injection from large OMI vaults could anchor hallucinations of
+  stale host, model, port, or path facts without a live tool check
+  ([#520](https://github.com/CryptoJones/omind/issues/520)).**
+  - **Large-vault bounds & on-demand recall:** `ai_usage.vault_scale()` detects
+    vaults past `OMIND_LARGE_VAULT_NOTES` (500) or `OMIND_LARGE_VAULT_MB` (50 MiB).
+    On large vaults, `SessionStart` priming omits the recent-memory catalog,
+    dynamic core, and project handoff bodies; `guard.preflight_turn` downgrades
+    `inject` mode to `hint` (outside compiled hard rules), deduplicates
+    already-seen runner-ups, and caps `hint + timeline` size; `midturn_context`
+    honors `SESSION_INJECTION_BUDGET_CHARS`, `OMIND_PREFLIGHT=off`, and emits a
+    bounded hint on large vaults.
+  - **Superseded/stale exclusion & archival:** `retrieve.relevant_notes(...,
+    exclude_superseded=True)`, `SessionStart` priming, `guard.preflight_turn`,
+    `midturn_candidate`, and `bench.preflight_pick` exclude notes marked with
+    `Superseded by:` or targeted by another note's `Supersedes:`. `omind
+    maintain` adds an `archive-superseded` step that reports superseded notes
+    and stale `Session State *.md` handoffs (`>30` days) on dry runs and
+    soft-deletes them (`Disabled: true`) on `--apply`.
+  - **Harness-level `VERIFY-FIRST` guardrail:** `omind.verify_env` tags
+    injected context with `VERIFY-FIRST`, records non-OMI live tool checks on
+    `PostToolUse` (ignoring OMI MCP and vault reads), and blocks `Stop` (with a
+    per-turn anti-wedge cap) when an assistant asserts a host, model, port, or
+    path without a live tool check in the turn.
+  - **Bench & audit visibility:** `omind bench` reports vault size (`MiB`),
+    superseded live notes, and `proactive injection safe`; `omind audit` adds
+    `vault.notes`, `vault.size_mib`, and `vault.superseded_notes` thresholds.
+
 ## [10.4.4] - 2026-11-23
 
 ### Fixed

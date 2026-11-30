@@ -1704,6 +1704,17 @@ class SearchIndex:
             return None
         return self._notes(db)
 
+    @_locked
+    def superseded_names(self) -> frozenset[str] | None:
+        """Filenames marked superseded by ``Superseded by:`` or another note's ``Supersedes:``."""
+        db = self._connect()
+        if db is None or self._refresh_if_needed() is None:
+            return None
+        try:
+            return self._weighting(db).superseded
+        except sqlite3.Error:
+            return None
+
     @staticmethod
     def _notes(db: sqlite3.Connection) -> list[_NoteRow]:
         tags: dict[str, list[str]] = {}

@@ -65,6 +65,16 @@ _Closed as not planned or rejected. Kept for the record; nothing here is pending
 
 ## Done
 
+### Shipped — 2026-11-30 (v10.4.5)
+
+- [x] **Context injection from large OMI vaults causes confident hallucinations of stale environment facts (host/model names)** ([#520](https://github.com/CryptoJones/omind/issues/520)) — **v10.4.5** — _bug (priority: 2)_ —
+  large vaults (`OMIND_LARGE_VAULT_NOTES=500`, `OMIND_LARGE_VAULT_MB=50`) omit dynamic core,
+  recent catalog, and project handoffs from SessionStart and downgrade preflight/mid-turn
+  injection to bounded on-demand hints; superseded/stale notes are excluded from proactive
+  injection and archived via `omind maintain --apply` (`archive-superseded`); `omind.verify_env`
+  enforces `VERIFY-FIRST` across injection, `PostToolUse`, and `Stop` for host/model/port/path
+  assertions; `omind bench` and `omind audit` expose vault scale and superseded-note cost.
+
 ### Shipped — 2026-11-23 (v10.4.4)
 
 - [x] **omi-guard plugin does not load under OpenCode V2 (plugin API + Bun `$` removal)** ([#517](https://github.com/CryptoJones/omind/issues/517)) — **v10.4.4** — _bug_ —

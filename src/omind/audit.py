@@ -194,6 +194,28 @@ THRESHOLDS: tuple[Threshold, ...] = (
         "(precedent: #177 folded four graph tools into one)",
         "measured by `omind bench`; #177/#181 exist because this only grows",
     ),
+    Threshold(
+        "vault.notes", "vault injection safety", "live notes in vault",
+        500, "max", "notes", 1,
+        "vault is too large for safe proactive body injection: archive old notes "
+        "with `omind maintain --apply` and keep `OMIND_PREFLIGHT=hint` (on-demand recall)",
+        "#520 measured 1,420 notes causing stale context-anchoring hallucinations; "
+        "500 notes is the proactive-injection limit",
+    ),
+    Threshold(
+        "vault.size_mib", "vault injection safety", "vault size on disk",
+        50, "max", "MiB", 1,
+        "vault size risks context pollution: archive stale handoffs/superseded "
+        "notes with `omind maintain --apply` and prefer `search-vault`/`recall-note`",
+        "#520 measured 142 MB with multi-MB notes; 50 MiB is the large-vault threshold",
+    ),
+    Threshold(
+        "vault.superseded_notes", "vault injection safety", "unarchived superseded notes",
+        0, "max", "notes", 1,
+        "run `omind maintain --apply` to archive superseded notes so they stop "
+        "polluting retrieval",
+        "#520: superseded notes belong archived (`Disabled: true`), not live",
+    ),
 )
 
 _BY_KEY = {t.key: t for t in THRESHOLDS}
@@ -487,6 +509,42 @@ def _schema_row(omi_dir: Path) -> Row:
     return _judge("schema.tokens", ai_usage.estimate_tokens(blob), 1, f"{len(tools)} MCP tools")
 
 
+def _vault_rows(omi_dir: Path) -> list[Row]:
+    """Measure vault scale and unarchived superseded notes (#520)."""
+    from omind import ai_usage, retrieve, searchindex
+    from omind.store import OmiStore
+
+    scale = ai_usage.vault_scale(omi_dir)
+    superseded: set[str] | frozenset[str] = set()
+    index = searchindex.shared(omi_dir)
+    if index is not None:
+        names = index.superseded_names()
+        if names is not None:
+            superseded = names
+    else:
+        superseded = retrieve._superseded_in_store(OmiStore(omi_dir))
+    return [
+        _judge(
+            "vault.notes",
+            float(scale.notes),
+            1,
+            f"{scale.notes:,} top-level live/total notes (limit {scale.note_limit:,})",
+        ),
+        _judge(
+            "vault.size_mib",
+            round(scale.size_mib, 2),
+            1,
+            f"{scale.size_mib:.1f} MiB on disk",
+        ),
+        _judge(
+            "vault.superseded_notes",
+            float(len(superseded)),
+            1,
+            ("superseded: " + ", ".join(sorted(superseded)[:5])) if superseded else "",
+        ),
+    ]
+
+
 #: Questions #326 asks that the recorded telemetry cannot answer. Listed so the
 #: gap is part of the verdict instead of an omission nobody notices.
 _BLIND_SPOTS: tuple[tuple[str, str, str, str], ...] = (
@@ -545,6 +603,10 @@ def run_audit(
     # Whether a rule has EVER fired is a lifetime question, not a windowed one.
     guarded(("rules.never_fired_pct",), lambda: [_rules_row(omi, all_events)])
     guarded(("schema.tokens",), lambda: [_schema_row(omi)])
+    guarded(
+        ("vault.notes", "vault.size_mib", "vault.superseded_notes"),
+        lambda: _vault_rows(omi),
+    )
     for key, surface, label, why in _BLIND_SPOTS:
         report.rows.append(_unmeasured(key, why, surface=surface, label=label))
 
