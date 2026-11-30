@@ -416,10 +416,12 @@ def pick_hints(
             notes = [n for n in lookup.notes if not as_of or n.last_seen[:10] <= as_of]
             if not notes:
                 continue
-            about = [n for n in notes if _names_in_title(spelling, n.title)]
+            current = [n for n in notes if not str(getattr(n, "superseded_by", "") or "").strip()]
+            ordered_notes = current + [n for n in notes if n not in current]
+            about = [n for n in ordered_notes if _names_in_title(spelling, n.title)]
             if not about and len(notes) > UNTITLED_MAX_DF:
                 continue
-            rest = [n for n in notes if n not in about]
+            rest = [n for n in ordered_notes if n not in about]
             shown = [n for n in (about + rest)[:MAX_TITLES] if n.title]
             if not shown:
                 continue

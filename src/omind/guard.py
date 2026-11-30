@@ -276,6 +276,10 @@ def begin_turn(session: str, task: str) -> None:
     _clear_git_freshness(session)
     _clear_demanded(session)
     clear_incomplete_consult(session)
+    with contextlib.suppress(Exception):
+        from omind import verify_env
+
+        verify_env.clear_turn_state(session)
     with contextlib.suppress(OSError):
         path = _turn_path(session)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1028,6 +1032,7 @@ def midturn_candidate(
     that this session has not seen yet, or ``None``. ``query`` defaults to the
     turn's task plus the activity signal. Deterministic; no model call."""
     from omind import recall, retrieve
+    from omind.store import OmiStore, parse_note
 
     if not query:
         query = " ".join(p for p in (turn_task(session), _activity_text(session, omi_dir)) if p)
@@ -1035,10 +1040,17 @@ def midturn_candidate(
         return None
     seen = _seen_note_stems(session)
     min_terms = retrieve.preflight_min_terms()
-    for title in retrieve.relevant_titles(query, omi_dir, limit=5):
-        filename = recall.filename_for_title(omi_dir, title)
-        if filename is None or Path(filename).stem.casefold() in seen:
+    store = OmiStore(omi_dir)
+    for title, filename in retrieve.relevant_notes(
+        query, omi_dir, limit=5, exclude_superseded=True
+    ):
+        if not filename or Path(filename).stem.casefold() in seen:
             continue
+        with contextlib.suppress(Exception):
+            raw = store.read_note(filename)
+            fields = parse_note(raw)
+            if fields.disabled or fields.superseded_by or looks_stale(fields.summary, raw):
+                continue
         if min_terms:
             memory = recall.compact_recall(omi_dir, filename, max_chars=recall.MIN_RECALL_CHARS)
             haystack = " ".join(
@@ -1141,6 +1153,8 @@ def midturn_context(event: dict[str, Any], omi_dir: Path | str | None) -> str:
     context (Claude Code ``PostToolUse`` ``additionalContext``). At the action
     budget, the same candidate :func:`budget_verdict` would demand is injected
     as a nudge instead, and the budget resets — so the deny never fires there.
+    Respects ``SESSION_INJECTION_BUDGET_CHARS``, ``OMIND_PREFLIGHT=off``, and
+    prefers hints over full-body injection on large vaults (#520).
     Returns ``""`` when there is nothing to inject. Never raises."""
     try:
         session = str(event.get("session_id") or event.get("session") or "")
@@ -1148,9 +1162,13 @@ def midturn_context(event: dict[str, Any], omi_dir: Path | str | None) -> str:
             return ""
         if not consulted_this_turn(session):
             return ""
+        if preflight_mode() == "off":
+            return ""
         budget = action_budget()
         actions = actions_since_consult(session)
         if not budget or actions < budget or rearm_count(session) >= _max_rearm():
+            return ""
+        if session_context_chars(omi_dir, session) >= SESSION_INJECTION_BUDGET_CHARS:
             return ""
         found = midturn_candidate(session, omi_dir)
         if found is None:
@@ -1164,21 +1182,40 @@ def midturn_context(event: dict[str, Any], omi_dir: Path | str | None) -> str:
                 detail=f"actions={actions}",
             )
             return ""
-        from omind import ai_usage, recall
+        from omind import ai_usage, recall, verify_env
 
         filename, title = found
+        hard_rule = filename in hard_rule_notes(omi_dir)
+        scale = ai_usage.vault_scale(omi_dir)
         memory = recall.compact_recall(
             omi_dir, filename, max_chars=ai_usage.policy(omi_dir).preflight_chars
         )
+        record_consult(session, kind="midturn", target=filename, relevant=True)
+        reset_offtopic(session)
+        _record_injected(session, filename, str(memory.get("version") or ""))
+        bump_rearm(session)
+        if scale.large and not hard_rule:
+            _log_continuity(
+                session,
+                tool="PostToolUse",
+                command="",
+                rule_id=GATE_REARM_RULE,
+                outcome="hint",
+                detail=f"actions={actions} note={filename!r} large_vault=True",
+            )
+            context = (
+                f"OMI mid-turn recall: {actions} actions since last consult. "
+                f"Possibly relevant note: [[{filename}]]. Call OMI MCP `recall-note` "
+                "if needed; verify live host/model/port/path with a tool first."
+            )[:PREFLIGHT_HINT_CHARS]
+            ai_usage.record_context(omi_dir, "recall", len(context), session_id=session)
+            return context
+
         summary = str(memory.get("summary") or "").strip()
         excerpt = str(memory.get("content") or "").strip()
         content = "\n\n".join(part for part in (summary, excerpt) if part and part != summary)
         if not content:
             content = str(memory.get("title") or filename)
-        record_consult(session, kind="midturn", target=filename, relevant=True)
-        reset_offtopic(session)
-        _record_injected(session, filename, str(memory.get("version") or ""))
-        bump_rearm(session)
         _log_continuity(
             session,
             tool="PostToolUse",
@@ -1187,12 +1224,17 @@ def midturn_context(event: dict[str, Any], omi_dir: Path | str | None) -> str:
             outcome="inject",
             detail=f"actions={actions} note={filename!r}",
         )
+        verify_tail = (
+            f"\n\n{verify_env.GUARDRAIL_TEXT}"
+            if verify_env.enabled() and verify_env.prompt_mentions_env_fact(content)
+            else ""
+        )
         context = (
             f"OMI mid-turn recall: {actions} actions since this turn's last memory "
             f"consult and the work has moved on. [[{memory.get('title') or title}]] is a "
             "standing operator instruction/memory relevant to the work in progress — "
             "apply it unless the user's current message explicitly overrides it. "
-            "Silence is not an override.\n\n" + content
+            "Silence is not an override.\n\n" + content + verify_tail
         )
         ai_usage.record_context(omi_dir, "recall", len(context), session_id=session)
         return context
@@ -5524,12 +5566,19 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
     if gate_paused() or omi_dir is None:
         return ""
 
-    from omind import ai_usage, recall, retrieve
+    from omind import ai_usage, recall, retrieve, verify_env
+    from omind.store import OmiStore, parse_note
 
-    relevant = retrieve.relevant_notes(retrieval_task, omi_dir, limit=2) if task else []
+    relevant = (
+        retrieve.relevant_notes(retrieval_task, omi_dir, limit=2, exclude_superseded=True)
+        if task
+        else []
+    )
     # #416: the stored filename retrieval ranked first. Re-resolving its title
     # picks the NEWEST note whose title, filename or stem matches — a decoy.
     filename = (relevant[0][1] or None) if relevant else None
+    env_prompt = verify_env.enabled() and verify_env.prompt_mentions_env_fact(retrieval_task)
+    env_suffix = f" {verify_env.GUARDRAIL_TEXT}" if env_prompt else ""
     if filename is None:
         if task and not relevant and not _miss_strict():
             record_consult(session, kind="no-match", target="", relevant=False)
@@ -5546,7 +5595,7 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
                 "OMI turn preflight searched the vault and found nothing relevant "
                 "to this turn's task. Consult gate cleared for this turn — "
                 f"proceeding without a forced read (set {MISS_STRICT_ENV}=1 to "
-                "require one anyway)."
+                "require one anyway)." + env_suffix
             )
         return (
             "OMI turn preflight found no confident memory match. The consult gate "
@@ -5589,7 +5638,7 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
                     "OMI turn preflight found only a weak memory match (fewer "
                     f"than {min_terms} task terms shared) — not injecting it. "
                     "Consult gate cleared for this turn — proceeding without a "
-                    f"forced read (set {MISS_STRICT_ENV}=1 to require one anyway)."
+                    f"forced read (set {MISS_STRICT_ENV}=1 to require one anyway)." + env_suffix
                 )
             return (
                 "OMI turn preflight found no confident memory match. The consult "
@@ -5609,12 +5658,13 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
     # dated history — superseded and corrected notes marked, not hidden.
     timelines = _name_timelines(omi_dir, rare)
 
-    # #321 fix 3: never auto-inject a note that announces its own correction.
-    # The pipeline used to ship facts, retractions and supersessions in
-    # arbitrary order, each stamped "the memory governs". This governs TOPIC
-    # matches; a name timeline (#390) shows the correction as part of the
-    # history instead, and is only ever a titles-only hint.
-    if not hard_rule and not timelines and looks_stale(summary, excerpt):
+    superseded_meta = False
+    with contextlib.suppress(Exception):
+        superseded_meta = bool(parse_note(OmiStore(omi_dir).read_note(filename)).superseded_by)
+
+    # #321 fix 3 / #520: never auto-inject a note that announces its own
+    # correction or carries ``Superseded by:`` metadata.
+    if not hard_rule and not timelines and (superseded_meta or looks_stale(summary, excerpt)):
         record_consult(session, kind="stale-note", target=filename, relevant=False)
         compliance.log_event(
             compliance.KIND_DECISION,
@@ -5629,7 +5679,7 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
             f"OMI turn preflight's best match [[{filename}]] carries a supersession "
             "or correction marker, so it was not injected. Consult gate cleared "
             "— call OMI MCP `recall-note` on it if this turn needs it, and read "
-            "the correction with the claim."
+            "the correction with the claim." + env_suffix
         )
 
     # #321 fix 6: budget the session, not just the turn. Two observed sessions
@@ -5652,7 +5702,7 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
             f"session (push budget {SESSION_INJECTION_BUDGET_CHARS:,}"
             f"{_PULL_NOT_COUNTED if _split_budget() else ''}) and is over budget "
             "— not adding more. Consult gate cleared; call OMI MCP "
-            "`search-vault`/`recall-note` when you need memory."
+            "`search-vault`/`recall-note` when you need memory." + env_suffix
         )
 
     mode = preflight_mode()
@@ -5662,11 +5712,16 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
         return (
             f"OMI turn preflight is off ({PREFLIGHT_MODE_ENV}=off). Consult gate "
             "cleared — call OMI MCP `search-vault`/`recall-note` when the turn "
-            "needs memory."
+            "needs memory." + env_suffix
         )
 
     record_consult(session, kind="preflight", target=filename, relevant=True)
     reset_offtopic(session)
+
+    # #520: large vaults prefer on-demand recall over proactive body injection.
+    scale = ai_usage.vault_scale(omi_dir)
+    if scale.large and not hard_rule and mode == "inject":
+        mode = "hint"
 
     if not hard_rule and (mode != "inject" or rare):
         # #321 fix 1, the headline change: push → pull. Name the candidates and
@@ -5675,8 +5730,16 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
         # #386: a turn cleared only by a rare identifier is always a hint.
         # #416: each [[…]] is the stored filename, which recall-note opens
         # as-is; a title may be retitled, hold stripped characters or end in .md.
+        seen_stems = _seen_note_stems(session) | {
+            Path(n).stem.casefold() for n in _injected_versions(session)
+        }
         names = [filename]
-        if len(relevant) > 1 and relevant[1][1] and relevant[1][1] != filename:
+        if (
+            len(relevant) > 1
+            and relevant[1][1]
+            and relevant[1][1] != filename
+            and Path(relevant[1][1]).stem.casefold() not in seen_stems
+        ):
             names.append(relevant[1][1])
         # #296: a continuation prompt ("go ahead") was retrieved against the
         # prior turn's task, so say so — the candidate is for the work already in
@@ -5703,16 +5766,26 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
         # cap slice a [[…]] into a name that resolves nowhere (#416).
         if len(lead) + sum(len(n) + 6 for n in names) > PREFLIGHT_HINT_CHARS:
             names = names[:1]
+        hint_tail = (
+            " VERIFY-FIRST: run a live tool check before stating host/model/port/path."
+            if env_prompt
+            else ""
+        )
         context = (
             lead
             + ", ".join(f"[[{name}]]" for name in names)
             + ". Call OMI MCP `recall-note` on one if this turn needs it; "
             "verify before acting, it may be stale."
-        )[:PREFLIGHT_HINT_CHARS]
+        )
+        if hint_tail and len(context) + len(hint_tail) <= PREFLIGHT_HINT_CHARS:
+            context += hint_tail
+        context = context[:PREFLIGHT_HINT_CHARS]
         if timelines:
             from omind import timeline
 
-            context += "\n" + timeline.lines(timelines)
+            max_turn = max(PREFLIGHT_HINT_CHARS, ai_usage.policy(omi_dir).preflight_chars)
+            combined = context + "\n" + timeline.lines(timelines)
+            context = combined[:max_turn]
         ai_usage.record_context(omi_dir, "recall", len(context), session_id=session)
         if rare:
             # #388: a name hinted for the prompt is not hinted again when it
@@ -5754,6 +5827,12 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
         else ". Possibly relevant background from prior sessions — verify "
         "before acting on it; it may be stale.\n\n"
     )
+    verify_block = (
+        f"\n\n{verify_env.GUARDRAIL_TEXT}"
+        if verify_env.enabled()
+        and (env_prompt or verify_env.prompt_mentions_env_fact(content))
+        else ""
+    )
     context = (
         "OMI turn preflight"
         + (" (continuing the prior task)" if continuation else "")
@@ -5765,6 +5844,7 @@ def preflight_turn(data: dict[str, Any], omi_dir: Path | None) -> str:
         )
         + framing
         + content
+        + verify_block
     )
     context += _second_title_line(omi_dir, relevant, filename)
     ai_usage.record_context(omi_dir, "recall", len(context), session_id=session)

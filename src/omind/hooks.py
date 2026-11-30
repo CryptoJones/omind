@@ -471,12 +471,22 @@ def _clip(text: str, limit: int) -> str:
     return clean[: max(0, limit - len(_TRUNCATION_MARKER))].rstrip() + _TRUNCATION_MARKER
 
 
-def _index_digest(text: str, limit: int = 1_200) -> str:
-    """Keep standing directives plus a small recent-memory catalog."""
+_WIKILINK_LINE_RE = re.compile(r"^-\s+\[\[([^\]|#]+)")
+
+
+def _index_digest(
+    text: str,
+    limit: int = 1_200,
+    *,
+    include_recent: bool = True,
+    superseded_keys: set[str] | None = None,
+) -> str:
+    """Keep standing directives plus (for non-large vaults) a small recent-memory catalog."""
     lines = text.splitlines()
     kept: list[str] = []
     in_standing = False
     recent = 0
+    blocked = superseded_keys or set()
     for line in lines:
         if line.startswith("## Standing Directives"):
             in_standing = True
@@ -487,7 +497,10 @@ def _index_digest(text: str, limit: int = 1_200) -> str:
         if in_standing:
             kept.append(line)
             continue
-        if line.startswith("- [[") and recent < 8:
+        if include_recent and line.startswith("- [[") and recent < 8:
+            match = _WIKILINK_LINE_RE.match(line)
+            if match and match.group(1).strip().casefold() in blocked:
+                continue
             if recent == 0:
                 kept.extend(["", "## Recent memory catalog"])
             kept.append(line)
@@ -508,13 +521,44 @@ def _note_digest(text: str, limit: int) -> str:
     return _clip(digest or text, limit)
 
 
-def _select_session_state(directory: Path, cwd: Path | str | None) -> Path | None:
+def _superseded_filenames(directory: Path) -> set[str]:
+    """Best-effort set of superseded filenames for proactive exclusion (#520)."""
+    try:
+        from omind import retrieve, searchindex
+        from omind.store import OmiStore
+
+        index = searchindex.shared(directory)
+        if index is not None:
+            names = index.superseded_names()
+            if names is not None:
+                return set(names)
+        return retrieve._superseded_in_store(OmiStore(directory))
+    except Exception:
+        return set()
+
+
+def _superseded_lookup_keys(superseded: set[str]) -> set[str]:
+    """Filename, stem, and casefolded keys matching wikilink catalog entries."""
+    keys: set[str] = set()
+    for name in superseded:
+        keys.add(name.casefold())
+        keys.add(Path(name).stem.casefold())
+    return keys
+
+
+def _select_session_state(
+    directory: Path, cwd: Path | str | None, *, superseded: set[str] | None = None
+) -> Path | None:
     try:
         matches = sorted(directory.glob(_SESSION_STATE_GLOB), key=lambda p: p.name, reverse=True)
     except OSError:
         return None
     if not matches or cwd is None:
         return None
+    from omind import guard
+    from omind.store import parse_note
+
+    blocked = superseded or set()
     location = Path(cwd)
     tokens = {
         part.casefold()
@@ -523,14 +567,25 @@ def _select_session_state(directory: Path, cwd: Path | str | None) -> Path | Non
     }
     scored: list[tuple[int, Path]] = []
     for path in matches:
+        if path.name in blocked:
+            continue
         sample = ""
         try:
-            with path.open(encoding="utf-8", errors="replace") as stream:
-                sample = stream.read(2_000).casefold()
+            text = path.read_text(encoding="utf-8", errors="replace")
+            fields = parse_note(text)
+            if (
+                fields.disabled
+                or fields.superseded_by
+                or guard.looks_stale(fields.summary, text)
+            ):
+                continue
+            sample = text[:2_000].casefold()
         except OSError:
             pass
         haystack = path.name.casefold() + "\n" + sample
         scored.append((sum(token in haystack for token in tokens), path))
+    if not scored:
+        return None
     score, selected = max(scored, key=lambda item: (item[0], item[1].name))
     return selected if score > 0 else None
 
@@ -611,14 +666,23 @@ def build_session_start_context(
     Compiles identity, workflow, hard operator rules, recent-memory titles, and
     an optional cwd-matched handoff into a bounded capsule. Full notes and the
     auto-journal stay out of always-on context and are recalled at turn start.
+    On large vaults (#520), dynamic core, recent catalog, and handoff bodies
+    are omitted in favor of on-demand ``search-vault`` / ``recall-note``.
     """
+    from omind import ai_usage, guard, verify_env
+
     directory = Path(omi_dir)
+    scale = ai_usage.vault_scale(directory)
+    superseded = _superseded_filenames(directory)
+    superseded_keys = _superseded_lookup_keys(superseded)
     sections: list[str] = []
     for name in PRIMING_FILES:
         body = _read_priming_note(directory / name)
         if body is not None:
             digest = (
-                _index_digest(body)
+                _index_digest(
+                    body, include_recent=not scale.large, superseded_keys=superseded_keys
+                )
                 if name == "index.md"
                 else _note_digest(body, _PRIMING_FILE_CHAR_CAP)
             )
@@ -626,42 +690,52 @@ def build_session_start_context(
                 sections.append(f"===== OMI capsule: {name} =====\n{digest}")
 
     # A tiny earned core: actual recent/frequent recalls, never search results.
-    # Fixed operational/persona notes above remain pinned; generated and
-    # credential-looking notes are never promoted into always-on context.
-    try:
-        from omind import access, retrieve
-        from omind.store import OmiStore, parse_note
+    # Superseded, disabled, stale, generated, and credential notes are excluded;
+    # large vaults skip dynamic core entirely and rely on on-demand recall (#520).
+    if not scale.large:
+        try:
+            from omind import access, retrieve
+            from omind.store import OmiStore, parse_note
 
-        pinned = {name.casefold() for name in PRIMING_FILES}
-        store = OmiStore(directory)
-        added = 0
-        for name in access.core_members(directory, limit=_DYNAMIC_CORE_LIMIT * 4):
-            if added >= _DYNAMIC_CORE_LIMIT:
-                break
-            if name.casefold() in pinned or name.casefold().startswith(
-                ("session journal", "worklog ")
-            ):
-                continue
-            try:
-                path = store.safe_name(name)
-            except Exception:
-                continue
-            body = _read_priming_note(path)
-            if body is None:
-                continue
-            fields = parse_note(body)
-            if fields.disabled or retrieve._looks_credential(fields.title, " ".join(fields.tags)):
-                continue
-            digest = _note_digest(body, 800)
-            if digest:
-                sections.append(
-                    f"===== OMI capsule: {name} (dynamic core) =====\n{digest}"
-                )
-                added += 1
-    except Exception:
-        pass
+            pinned = {name.casefold() for name in PRIMING_FILES}
+            store = OmiStore(directory)
+            added = 0
+            for name in access.core_members(directory, limit=_DYNAMIC_CORE_LIMIT * 4):
+                if added >= _DYNAMIC_CORE_LIMIT:
+                    break
+                if name.casefold() in pinned or name.casefold().startswith(
+                    ("session journal", "worklog ")
+                ):
+                    continue
+                if name in superseded:
+                    continue
+                try:
+                    path = store.safe_name(name)
+                except Exception:
+                    continue
+                body = _read_priming_note(path)
+                if body is None:
+                    continue
+                fields = parse_note(body)
+                if (
+                    fields.disabled
+                    or fields.superseded_by
+                    or guard.looks_stale(fields.summary, body)
+                    or retrieve._looks_credential(fields.title, " ".join(fields.tags))
+                ):
+                    continue
+                digest = _note_digest(body, 800)
+                if digest:
+                    sections.append(
+                        f"===== OMI capsule: {name} (dynamic core) =====\n{digest}"
+                    )
+                    added += 1
+        except Exception:
+            pass
 
-    state_path = _select_session_state(directory, cwd)
+    state_path = (
+        None if scale.large else _select_session_state(directory, cwd, superseded=superseded)
+    )
     if state_path is not None:
         body = _read_priming_note(state_path)
         if body is not None:
@@ -681,14 +755,14 @@ def build_session_start_context(
     ]
     prefix = "\n\n".join(banners) + "\n\n" if banners else ""
 
-    # Framing matters (#242): leading with the hedge taught the model to read
-    # memory as an ignorable prior. State what the content IS first; keep the
-    # explicit-override clause, but make clear silence is not an override.
-    # #321 narrowed this: the firm framing is correct for the CURATED priming
-    # notes (the operator wrote them to bind) and wrong for the dated project
-    # and handoff capsules, which are recall and go stale. One header covering
-    # both taught the model to read a three-week-old status note as a live
-    # instruction. Say which is which.
+    large_note = (
+        f" Large vault ({scale.notes:,} notes, {scale.size_mib:.1f} MiB): proactive "
+        "recency/core injection is disabled — use OMI MCP `search-vault` and "
+        "`recall-note` on demand."
+        if scale.large
+        else ""
+    )
+    verify_note = f" {verify_env.GUARDRAIL_TEXT}" if verify_env.enabled() else ""
     header = (
         "OMI is the durable-memory source of truth for this operator. The "
         "unlabelled capsules below are the operator's curated STANDING "
@@ -700,6 +774,7 @@ def build_session_start_context(
         "acting on them, they may be stale or already superseded. Full notes "
         "remain available from "
         f"{directory} through OMI MCP search-vault and recall-note."
+        f"{large_note}{verify_note}"
     )
     if not sections:
         fallback = prefix + (
@@ -708,11 +783,7 @@ def build_session_start_context(
             "Memory Workflow.md, and CLAUDE CODE PERSONALITY.md from the vault "
             "directly.)"
         )
-        from omind import ai_usage
-
         return fallback[: (_context_cap or ai_usage.policy(omi_dir).context_chars)]
-
-    from omind import ai_usage
 
     cap = _context_cap or ai_usage.policy(omi_dir).context_chars
     base = prefix + header
@@ -930,7 +1001,7 @@ def run_hook(
         if line:
             append_entry(omi_dir, line)
         if event_name == "Stop":
-            from omind import ai_usage, loopguard
+            from omind import ai_usage, loopguard, verify_env
 
             # Isolated for the same reason as PostToolUse (#204): transcript
             # parsing is the failure-prone half, and it must not stop the loop
@@ -954,6 +1025,16 @@ def run_hook(
                 sink = stdout if stdout is not None else sys.stdout
                 sink.write(harness_mod.render_stop_block(harness, reason))
                 return 0
+            # #520: deterministic VERIFY-FIRST enforcement for environment facts
+            # (host, model, port, path) asserted without a live tool check this turn.
+            env_blocked, env_reason = _best_effort(
+                "Stop/verify_env.check_stop",
+                lambda: verify_env.check_stop(event, omi_dir),
+            ) or (False, "")
+            if env_blocked:
+                sink = stdout if stdout is not None else sys.stdout
+                sink.write(harness_mod.render_stop_block(harness, env_reason))
+                return 0
             # Unwritten-work detector (#221). Isolated like the two above: a
             # nudge that could break the ability to STOP would be a far worse
             # failure than the silent omission it reports. Emitted on stderr and
@@ -964,7 +1045,7 @@ def run_hook(
                 lambda: _emit_unwritten(omi_dir, event.get("session_id")),
             )
         if event_name == "PostToolUse":
-            from omind import ai_usage, compliance, guard, loopguard, namehints, verify
+            from omind import ai_usage, compliance, guard, loopguard, namehints, verify, verify_env
 
             # Four independent subsystems. Each is isolated (#204) so a failure
             # in one — accounting is the most fragile, and the least important —
@@ -974,6 +1055,10 @@ def run_hook(
             _best_effort(
                 "PostToolUse/loopguard.reset",
                 lambda: loopguard.reset(session=event.get("session_id")),
+            )
+            _best_effort(
+                "PostToolUse/verify_env.record_tool_outcome",
+                lambda: verify_env.record_tool_outcome(event, omi_dir),
             )
             _best_effort(
                 "PostToolUse/ai_usage.record_mcp_response",

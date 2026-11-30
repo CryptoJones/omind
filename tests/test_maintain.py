@@ -27,9 +27,13 @@ def test_default_run_is_a_dry_run_that_changes_nothing(omi: Path) -> None:
     before = {p.name for p in omi.glob("*.md")}
     report = maintain.run(omi, log=lambda _msg: None)
     assert report.ran and not report.refused and not report.aborted
-    # Consolidation is proposed, never applied; scratch is only *reported* on a
-    # dry run; no reindex/rollup/sync step.
-    assert [s.name for s in report.steps] == ["propose-consolidations", "expire-scratch"]
+    # Consolidation is proposed, never applied; scratch/superseded are only
+    # *reported* on a dry run; no reindex/rollup/sync step.
+    assert [s.name for s in report.steps] == [
+        "propose-consolidations",
+        "expire-scratch",
+        "archive-superseded",
+    ]
     assert {p.name for p in omi.glob("*.md")} == before  # vault untouched
     assert not (omi / "Maintenance Report.md").exists()  # no vault report note
 

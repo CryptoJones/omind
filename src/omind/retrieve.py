@@ -24,6 +24,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 #: Stopword set — common function words plus the *instruction filler* that wraps
 #: a request ("please fix … before we move any further") and otherwise inflates
@@ -374,8 +375,67 @@ def _score_note(
     return score
 
 
+def _superseded_from_rows(rows: list[Any]) -> set[str]:
+    """Filenames superseded by ``Superseded by:`` or another note's ``Supersedes:``."""
+    aliases: dict[str, str] = {}
+    superseded: set[str] = set()
+    targets: list[str] = []
+    for row in rows:
+        filename = str(getattr(row, "filename", "") or "")
+        if not filename:
+            continue
+        title = str(getattr(row, "title", "") or "")
+        aliases[filename.lower()] = filename
+        aliases[Path(filename).stem.lower()] = filename
+        if title.strip():
+            aliases[title.strip().lower()] = filename
+        if str(getattr(row, "superseded_by", "") or "").strip():
+            superseded.add(filename)
+        if target := str(getattr(row, "supersedes", "") or "").strip():
+            targets.append(target)
+    for target in targets:
+        clean = target.strip("[]").split("|", 1)[0].split("#", 1)[0].strip().lower()
+        if resolved := aliases.get(clean):
+            superseded.add(resolved)
+    return superseded
+
+
+def _superseded_in_store(store: Any) -> set[str]:
+    """Fallback supersession scan when the search index is unavailable."""
+    from omind.store import parse_note
+
+    parsed: list[Any] = []
+    for summary in store.list_notes():
+        try:
+            fields = store.read_fields(summary.filename)
+        except Exception:
+            try:
+                raw = store.read_note(summary.filename)
+                fields = parse_note(raw)
+            except Exception:
+                continue
+        parsed.append(
+            type(
+                "_Row",
+                (),
+                {
+                    "filename": summary.filename,
+                    "title": fields.title or _filename_stem(summary.filename),
+                    "supersedes": fields.supersedes,
+                    "superseded_by": fields.superseded_by,
+                },
+            )()
+        )
+    return _superseded_from_rows(parsed)
+
+
 def _indexed_notes(
-    task: str, omi_dir: Path | str, *, task_is_cred: bool, limit: int
+    task: str,
+    omi_dir: Path | str,
+    *,
+    task_is_cred: bool,
+    limit: int,
+    exclude_superseded: bool = False,
 ) -> list[tuple[str, str]] | None:
     """Hybrid-index ranking of notes against the task — the gate/nudge suggestion
     path (5.0.0). Better than keyword overlap alone, and it replaces the two full
@@ -392,10 +452,12 @@ def _indexed_notes(
         if index is None:
             return None
         rows = index.notes()
-        hits = index.search(task, limit=limit * 3 + 3)
+        fetch_limit = limit * 6 + 6 if exclude_superseded else limit * 3 + 3
+        hits = index.search(task, limit=fetch_limit)
         if rows is None or hits is None:
             return None
         title_by_file = {row.filename: row.title or _filename_stem(row.filename) for row in rows}
+        superseded_files = _superseded_from_rows(rows) if exclude_superseded else set()
         cred_files = set()
         if not task_is_cred:
             cred_files = {
@@ -404,7 +466,9 @@ def _indexed_notes(
         found = [
             (title_by_file[hit.filename], hit.filename)
             for hit in hits
-            if hit.filename in title_by_file and hit.filename not in cred_files
+            if hit.filename in title_by_file
+            and hit.filename not in cred_files
+            and hit.filename not in superseded_files
         ]
         return found[:limit]
     except Exception:
@@ -418,23 +482,34 @@ def _filename_stem(filename: str) -> str:
     return filename[:-3] if filename.endswith(".md") else filename
 
 
-def relevant_titles(task: str, omi_dir: Path | str, *, limit: int = 3) -> list[str]:
+def relevant_titles(
+    task: str, omi_dir: Path | str, *, limit: int = 3, exclude_superseded: bool = False
+) -> list[str]:
     """Titles of the notes most relevant to ``task`` (best first), or ``[]``.
 
     Best-effort: any read/parse failure yields ``[]`` so the gate falls back to
     its generic message rather than wedging.
     """
-    return [title for title, _name in _relevant_notes(task, omi_dir, limit=limit)]
+    return [
+        title
+        for title, _name in _relevant_notes(
+            task, omi_dir, limit=limit, exclude_superseded=exclude_superseded
+        )
+    ]
 
 
-def relevant_notes(task: str, omi_dir: Path | str, *, limit: int = 3) -> list[tuple[str, str]]:
+def relevant_notes(
+    task: str, omi_dir: Path | str, *, limit: int = 3, exclude_superseded: bool = False
+) -> list[tuple[str, str]]:
     """``(title, stored filename)`` of the notes most relevant to ``task``,
     best first, or ``[]``. The filename is what a ``recall-note`` call should
     carry (#393, #416). Fails open to ``[]``."""
-    return _relevant_notes(task, omi_dir, limit=limit)
+    return _relevant_notes(task, omi_dir, limit=limit, exclude_superseded=exclude_superseded)
 
 
-def _relevant_notes(task: str, omi_dir: Path | str, *, limit: int = 3) -> list[tuple[str, str]]:
+def _relevant_notes(
+    task: str, omi_dir: Path | str, *, limit: int = 3, exclude_superseded: bool = False
+) -> list[tuple[str, str]]:
     """``(title, stored filename)`` of the notes most relevant to ``task``.
 
     The title is for display; the full stored filename (with ``.md``) is what a
@@ -447,17 +522,23 @@ def _relevant_notes(task: str, omi_dir: Path | str, *, limit: int = 3) -> list[t
     if not task_terms:
         return []
     task_is_cred = bool(task_terms & _CREDENTIAL_STEMS)
-    indexed = _indexed_notes(task, omi_dir, task_is_cred=task_is_cred, limit=limit)
+    indexed = _indexed_notes(
+        task, omi_dir, task_is_cred=task_is_cred, limit=limit, exclude_superseded=exclude_superseded
+    )
     if indexed is not None:
         return indexed
     try:
         from omind.store import OmiStore
 
-        notes = OmiStore(omi_dir).list_notes()
+        store = OmiStore(omi_dir)
+        notes = store.list_notes()
     except Exception:
         return []
+    superseded_files = _superseded_in_store(store) if exclude_superseded else set()
     scored: list[tuple[float, str, str]] = []
     for note in notes:
+        if note.filename in superseded_files:
+            continue
         stem = _filename_stem(note.filename)
         score = _score_note(
             task,
@@ -481,7 +562,9 @@ def suggest_message(task: str, omi_dir: Path | str, *, limit: int = 3) -> str:
     """
     from omind.guard import GATE_MESSAGE
 
-    notes = _relevant_notes(task, omi_dir, limit=limit) if task else []
+    notes = (
+        _relevant_notes(task, omi_dir, limit=limit, exclude_superseded=True) if task else []
+    )
     if not notes:
         return GATE_MESSAGE
     titles = [title for title, _name in notes]

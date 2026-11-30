@@ -313,6 +313,35 @@ def run(omi_dir: Path | str, *, queries: tuple[str, ...] = SAMPLE_QUERIES) -> Re
         "SessionStart capsule", ai_usage.estimate_tokens(capsule or ""), "tokens",
         f"{len(capsule or '')} chars in {capsule_ms:.0f} ms",
     )
+    scale = ai_usage.vault_scale(omi)
+    report.add(
+        "vault size",
+        round(scale.size_mib, 2),
+        "MiB",
+        f"{scale.notes:,} top-level note(s)",
+    )
+    superseded_count = 0
+    if searchindex.available():
+        sup_names = searchindex.SearchIndex(omi).superseded_names()
+        if sup_names is not None:
+            superseded_count = len(sup_names)
+    report.add(
+        "superseded live notes",
+        superseded_count,
+        "count",
+        "run `omind maintain --apply` to archive" if superseded_count else "",
+    )
+    report.add(
+        "proactive injection safe",
+        0 if scale.large else 1,
+        "flag",
+        (
+            f"vault exceeds {scale.note_limit:,} notes or "
+            f"{scale.byte_limit // (1024 * 1024):,} MiB — prefer on-demand recall"
+        )
+        if scale.large
+        else f"within {scale.note_limit:,} notes / {scale.byte_limit // (1024 * 1024):,} MiB limit",
+    )
     if notes:
         payload = recall.compact_recall(omi, notes[0].filename, organic=False)
         text = str(payload.get("content", "")) if isinstance(payload, dict) else ""
@@ -408,14 +437,15 @@ def preflight_pick(
     ``--precision`` and the ``--needle`` replay so the two instruments cannot
     drift apart on what "preflight would have said" means.
     """
-    from omind import guard, recall, retrieve
+    from omind import guard, retrieve
     from omind.store import OmiStore, parse_note
 
     store = store if store is not None else OmiStore(omi)
     min_terms = retrieve.preflight_min_terms() if min_terms is None else min_terms
     hard_rules = guard.hard_rule_notes(omi) if hard_rules is None else hard_rules
-    titles = retrieve.relevant_titles(query, omi, limit=2)
-    filename = recall.filename_for_title(omi, titles[0]) if titles else None
+    relevant = retrieve.relevant_notes(query, omi, limit=2, exclude_superseded=True)
+    titles = [title for title, _name in relevant]
+    filename = relevant[0][1] if relevant else None
     if filename is None:
         return None
     try:
@@ -433,7 +463,9 @@ def preflight_pick(
     # #390: a name timeline is exempt from the stale-note abstain (topic matches
     # are not), exactly as in the live path.
     timelines = guard._name_timelines(omi, list(rare))
-    if not hard_rule and not timelines and guard.looks_stale(fields.summary, raw):
+    if not hard_rule and not timelines and (
+        bool(fields.superseded_by) or guard.looks_stale(fields.summary, raw)
+    ):
         return None
     from omind import timeline
 

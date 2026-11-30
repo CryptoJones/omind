@@ -59,6 +59,9 @@ baseline. Change one only in a commit that says why.
 | `rules.never_fired_pct` | learned + note rules: rules that have never fired | <= 50 % | 3 | #326: 'how many exist vs. how many have ever fired' |
 | `verifier.p99_chars` | verifier: prompt size, p99 | <= 6,000 chars | 20 | the verifier judges one consult against one task; 6,000 chars is ample |
 | `schema.tokens` | MCP tool schema: fixed per-session cost | <= 6,000 tokens | 1 | measured by `omind bench`; #177/#181 exist because this only grows |
+| `vault.notes` | vault injection safety: live notes in vault | <= 500 notes | 1 | #520 measured 1,420 notes causing stale context-anchoring hallucinations; 500 notes is the proactive-injection limit |
+| `vault.size_mib` | vault injection safety: vault size on disk | <= 50 MiB | 1 | #520 measured 142 MB with multi-MB notes; 50 MiB is the large-vault threshold |
+| `vault.superseded_notes` | vault injection safety: unarchived superseded notes | <= 0 notes | 1 | #520: superseded notes belong archived (`Disabled: true`), not live |
 
 ## What it cannot see
 

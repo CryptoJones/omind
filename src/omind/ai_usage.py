@@ -32,6 +32,71 @@ PROFILE_ENV = "OMI_AI_EXPENSE"
 # balanced fits the standing rules whole while still bounding cost.
 DEFAULT_PROFILE = "balanced"
 
+#: Thresholds past which a vault is too large for safe proactive body injection
+#: (#520: 1,420 notes / 142 MB caused stale host/model context-anchoring).
+LARGE_VAULT_NOTES_ENV = "OMIND_LARGE_VAULT_NOTES"
+LARGE_VAULT_MB_ENV = "OMIND_LARGE_VAULT_MB"
+DEFAULT_LARGE_VAULT_NOTES = 500
+DEFAULT_LARGE_VAULT_MB = 50
+
+
+@dataclass(frozen=True)
+class VaultScale:
+    """Size summary of top-level vault notes, used to gate proactive injection."""
+
+    notes: int
+    total_bytes: int
+    large: bool
+    note_limit: int
+    byte_limit: int
+
+    @property
+    def size_mib(self) -> float:
+        return self.total_bytes / (1024 * 1024)
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return default
+
+
+def vault_scale(omi_dir: Path | str) -> VaultScale:
+    """Measure top-level vault note count and byte size (#520). Fails open."""
+    note_limit = _positive_int_env(LARGE_VAULT_NOTES_ENV, DEFAULT_LARGE_VAULT_NOTES)
+    mb_limit = _positive_int_env(LARGE_VAULT_MB_ENV, DEFAULT_LARGE_VAULT_MB)
+    byte_limit = mb_limit * 1024 * 1024
+    notes = 0
+    total_bytes = 0
+    non_consult = {name.casefold() for name in paths.NON_CONSULT_FILENAMES}
+    try:
+        with os.scandir(Path(omi_dir).expanduser()) as entries:
+            for entry in entries:
+                if not entry.name.lower().endswith(".md"):
+                    continue
+                if entry.name.casefold() in non_consult:
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                    total_bytes += entry.stat().st_size
+                    notes += 1
+                except OSError:
+                    continue
+    except OSError:
+        return VaultScale(0, 0, False, note_limit, byte_limit)
+    return VaultScale(
+        notes=notes,
+        total_bytes=total_bytes,
+        large=notes >= note_limit or total_bytes >= byte_limit,
+        note_limit=note_limit,
+        byte_limit=byte_limit,
+    )
+
 
 @dataclass(frozen=True)
 class ProfilePolicy:
