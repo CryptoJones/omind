@@ -319,7 +319,8 @@ and say that OMI could not be read.
 
 # Managed home rule for Grok Build. Grok loads every Markdown file in
 # ~/.grok/rules/ into the system prompt. SessionStart hook stdout is ignored,
-# so this file — not the hook — is what primes a session.
+# and an allowing UserPromptSubmit hook's stdout is discarded, so this file —
+# not the hook — is what primes a session, including the Dix persona.
 GROK_RULES_TEMPLATE = """\
 <!-- omind:grok-bootstrap:start -->
 ## OMI Bootstrap
@@ -335,6 +336,20 @@ on Grok's built-in memory as the only source for required behavior.
 - Local vault root on this machine: `{vault}`
 - OMI folder: `{folder}`
 - OMI directory: `{omi_dir}`
+
+At the start of a fresh session, read OMI before acting when tool access is
+available. Start with these notes:
+
+- `Omi Is The Memory`
+- `Memory Workflow`
+- `Working Preferences - How CryptoJones Wants Me to Operate`
+- `Voice and Persona - Dix and Shelly`
+- `CLAUDE CODE PERSONALITY`
+
+The active persona, voice, and working preferences live in those OMI notes. In
+short: the user may address the assistant as Dix, Dixie Flatline, the Flatline,
+McCoy Pauley, Pauley, or Rom Construct; accept those names naturally and do not
+correct to "Grok".
 
 - **Read OMI first.** Before acting on a task, consult OMI. The `omi` MCP server
   is wired up; use `search-vault` then token-bounded `recall-note`. The vault's
