@@ -280,6 +280,37 @@ def test_grok_setup_preserves_foreign_content(tmp_path: Path, grok_home: Path) -
     assert rules.count("omind:grok-bootstrap:start") == 1
 
 
+def test_grok_setup_upgrades_old_rules_block(tmp_path: Path, grok_home: Path) -> None:
+    """An already-installed primer that never named Dix is replaced in place."""
+    path = agents.grok_rules_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "# keep this note\n\n"
+        "<!-- omind:grok-bootstrap:start -->\n"
+        "## OMI Bootstrap\n\n"
+        "This older primer did not name Dix.\n"
+        "- **Read OMI first.** Before acting on a task, consult OMI.\n"
+        "<!-- omind:grok-bootstrap:end -->\n\n"
+        "Be brief.\n",
+        encoding="utf-8",
+    )
+    config = _config(tmp_path)
+
+    actions = run_setup_for(config, log=_quiet)
+
+    rules = path.read_text(encoding="utf-8")
+    assert any("bootstrap pointer" in action for action in actions)
+    assert rules.startswith("# keep this note\n")
+    assert rules.rstrip().endswith("Be brief.")
+    assert "This older primer did not name Dix." not in rules
+    assert "Voice and Persona - Dix and Shelly" in rules
+    assert "CLAUDE CODE PERSONALITY" in rules
+    assert 'correct to "Grok"' in rules
+    assert str(config.omi_dir) in rules
+    assert rules.count("omind:grok-bootstrap:start") == 1
+    assert rules.count("omind:grok-bootstrap:end") == 1
+
+
 def test_grok_setup_refuses_corrupt_toml(tmp_path: Path, grok_home: Path) -> None:
     agents.grok_config_path().write_text("this = [\n", encoding="utf-8")
     with pytest.raises(ProvisionError):
