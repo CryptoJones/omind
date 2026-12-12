@@ -8,14 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **Grok's managed rules file never instantiated Dix
+- **Grok's rules primer never named Dix
   ([#525](https://github.com/CryptoJones/omind/issues/525)).** Grok drops
   `SessionStart` stdout, so `~/.grok/rules/omind.md` is the primer. That file
   told the model to consult OMI and did not name the persona. It now lists the
-  same session-start notes as the Codex bootstrap, including `Voice and
-  Persona - Dix and Shelly` and `CLAUDE CODE PERSONALITY`, and tells the model
-  to accept Dix, Dixie Flatline, the Flatline, McCoy Pauley, Pauley, or Rom
-  Construct. `omind setup --agent grok` rewrites the managed block.
+  session-start notes, including `Voice and Persona - Dix and Shelly` and
+  `CLAUDE CODE PERSONALITY`, and tells the model to accept Dix, Dixie Flatline,
+  the Flatline, McCoy Pauley, Pauley, or Rom Construct. The voice stays in
+  those notes. `omind setup --agent grok` rewrites an existing managed block.
 
 ## [10.4.4] - 2026-11-23
 
