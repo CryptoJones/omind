@@ -65,6 +65,14 @@ _Closed as not planned or rejected. Kept for the record; nothing here is pending
 
 ## Done
 
+### Shipped — 2026-12-12 (v10.4.5)
+
+- [x] **Grok's rules primer never named Dix** ([#525](https://github.com/CryptoJones/omind/issues/525)) — **v10.4.5** — _bug_ —
+  `~/.grok/rules/omind.md` lists the session-start notes, including `Voice and
+  Persona - Dix and Shelly` and `CLAUDE CODE PERSONALITY`, and tells the model
+  to accept Dix. The voice stays in those notes. `omind setup --agent grok`
+  rewrites an existing managed block.
+
 ### Shipped — 2026-11-23 (v10.4.4)
 
 - [x] **omi-guard plugin does not load under OpenCode V2 (plugin API + Bun `$` removal)** ([#517](https://github.com/CryptoJones/omind/issues/517)) — **v10.4.4** — _bug_ —
