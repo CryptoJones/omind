@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [10.4.5] - 2026-12-12
+
 ### Fixed
 - **Grok's rules primer never named Dix
   ([#525](https://github.com/CryptoJones/omind/issues/525)).** Grok drops
