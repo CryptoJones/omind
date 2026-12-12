@@ -3537,10 +3537,12 @@ class GrokProvisioner(AgentProvisioner):
     Grok reads MCP servers from ``[mcp_servers.<name>]`` in ``~/.grok/config.toml``
     and hooks from every JSON file under ``~/.grok/hooks/``. omind owns
     ``hooks/omind.json`` and leaves every other file alone. Grok does not inject
-    ``SessionStart`` or allowing ``UserPromptSubmit`` stdout, so priming is a
-    managed ``~/.grok/rules/omind.md`` (loaded into the system prompt) plus the
-    packaged skill. The hooks still run: PreToolUse hard-blocks, UserPromptSubmit
-    resets the per-turn gate, and PostToolUse can inject ``additionalContext``.
+    ``SessionStart`` stdout, and it discards stdout from an allowing
+    ``UserPromptSubmit`` hook, so priming is a managed ``~/.grok/rules/omind.md``
+    (loaded into the system prompt) plus the packaged skill. That rules file
+    names the Dix persona notes. The hooks still run: PreToolUse hard-blocks,
+    UserPromptSubmit resets the per-turn gate, and PostToolUse can inject
+    ``additionalContext``.
     """
 
     AGENT_LABEL = "Grok Build"

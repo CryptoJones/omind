@@ -234,6 +234,10 @@ def test_grok_setup_registers_mcp_hooks_skill_and_rules(
     rules = agents.grok_rules_path().read_text(encoding="utf-8")
     assert "omind:grok-bootstrap:start" in rules
     assert str(config.omi_dir) in rules
+    assert "Voice and Persona - Dix and Shelly" in rules
+    assert "CLAUDE CODE PERSONALITY" in rules
+    assert "Dixie Flatline" in rules
+    assert 'correct to "Grok"' in rules
 
 
 def test_grok_setup_is_idempotent(tmp_path: Path, grok_home: Path) -> None:
