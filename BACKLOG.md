@@ -11,6 +11,24 @@ _Mirrors the [GitHub Issues tab](https://github.com/CryptoJones/omind/issues).
 All open items are sequenced by priority (Priority 1 to 7) so future agents know
 the exact order of operations._
 
+### Epic: omind is a single Rust binary and Python is gone (v11.0.0) ([#534](https://github.com/CryptoJones/omind/issues/534))
+
+Full Python → Rust migration as a strangler: the guard gate moves first behind a
+corpus-parity differential, then the data core, search, MCP + web, mesh, the 16
+harness provisioners, and finally Python is deleted at v11.0.0. Wire contracts
+frozen byte-for-byte; `uv tool install` stays a working fallback channel through
+all of 10.x while GitHub Releases become the binary channel. Tracked on the
+[omind → Rust project board](https://github.com/users/CryptoJones/projects/1).
+
+- [ ] Phase 0: golden corpus + Rust CI rails (decision spikes, workspace stubs, conformance generator) ([#535](https://github.com/CryptoJones/omind/issues/535))
+- [ ] Phase 1: GitHub Release pipeline + guard native sidecar (opt-in, reversible) ([#536](https://github.com/CryptoJones/omind/issues/536)) — after #535
+- [ ] Phase 2: guard fully in Rust — 5-stage pipeline, blocking corpus parity (long pole) ([#537](https://github.com/CryptoJones/omind/issues/537)) — after #536
+- [ ] Phase 3: data core in Rust — store/txn/merge/lock, twin-vault differential ([#538](https://github.com/CryptoJones/omind/issues/538)) — after #537
+- [ ] Phase 4: search in Rust — rusqlite+FTS5 schema v6, RRF fusion, keyword leg ([#539](https://github.com/CryptoJones/omind/issues/539)) — after #538
+- [ ] Phase 5: MCP server + web app in Rust (rmcp or hand-rolled stdio; axum) ([#540](https://github.com/CryptoJones/omind/issues/540)) — after #539
+- [ ] Phase 6: CLI completion — mesh, 16 provisioners, binary self-update + uv migration bridge ([#541](https://github.com/CryptoJones/omind/issues/541)) — after #540
+- [ ] Phase 7: cutover and v11.0.0 — Python deleted, gates swapped ([#542](https://github.com/CryptoJones/omind/issues/542)) — after #541
+
 ## Not planned
 
 _Closed as not planned or rejected. Kept for the record; nothing here is pending, so these items have no checkbox._
