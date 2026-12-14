@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [10.4.6] - 2026-12-13
+
+### Fixed
+- **Antigravity (`agy`) deadlocked on lazy MCP consults and failed every
+  lifecycle hook.**
+  - `omind.harness.translate_event` now unwraps `agy`'s `call_mcp_tool`
+    (`ServerName`, `ToolName`, `Arguments`) into `mcp__<server>__<tool>` and
+    its inner arguments, so OMI `search-vault` / `recall-note` / `read-note`
+    consults clear `omi-gate` and non-OMI MCP servers remain gated. It also
+    maps `Path` to `file_path`, recovers `lastUserInput` as `prompt`, and
+    surfaces `PostToolUse` `error` into `tool_response`.
+  - `omind hook` (`cli.py`) now accepts `--omi-dir` alongside `--vault` /
+    `--folder`, matching the `PostToolUse`, `PreInvocation`, and `Stop` hook
+    commands installed by `AgyProvisioner`.
+  - `omind.hooks.emit_pre_invocation_context` skips `preflight_turn` on
+    follow-up model calls within a turn (`invocationNum > 0`), preventing
+    mid-turn `PreInvocation` invocations from resetting and re-arming the
+    consult gate after an OMI consult already ran.
+
 ## [10.4.5] - 2026-12-12
 
 ### Fixed
