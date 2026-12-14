@@ -100,8 +100,8 @@ def normalize_action(event: dict[str, Any]) -> dict[str, Any]:
     if command and tool in guard.SHELL_TOOL_NAMES:
         tool = "Bash"
     file_path = _first_str(
-        tool_input, ("file_path", "path", "TargetFile", "AbsolutePath")
-    ) or _first_str(event, ("file_path", "path", "TargetFile", "AbsolutePath"))
+        tool_input, ("file_path", "path", "Path", "TargetFile", "AbsolutePath")
+    ) or _first_str(event, ("file_path", "path", "Path", "TargetFile", "AbsolutePath"))
     session = _first_str(
         event, ("session", "session_id", "conversationId", "conversation_id")
     )

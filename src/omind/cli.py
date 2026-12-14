@@ -727,6 +727,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="harness whose event shape + reply format this hook speaks "
         "(claude, poolside, agy); default: claude",
     )
+    hook.add_argument(
+        "--omi-dir",
+        type=Path,
+        default=None,
+        help="OMI folder (overrides --vault/--folder)",
+    )
     _add_vault_args(hook)
 
     loop = sub.add_parser(
@@ -1857,7 +1863,11 @@ def _run_consolidate(args: argparse.Namespace) -> int:
 
 
 def _run_hook(args: argparse.Namespace) -> int:
-    omi_dir = (args.vault / args.folder).expanduser()
+    omi_dir = (
+        args.omi_dir.expanduser()
+        if args.omi_dir is not None
+        else (args.vault / args.folder).expanduser()
+    )
     # always 0; must never block the agent
     return run_hook(args.event, omi_dir, harness=args.harness)
 

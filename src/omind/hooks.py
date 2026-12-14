@@ -846,6 +846,14 @@ def emit_pre_invocation_context(
         from omind import harness as harness_mod
 
         event = harness_mod.translate_event(harness, read_event(stdin))
+        inv_num = event.get("invocationNum")
+        # Antigravity fires PreInvocation before every model call in a turn
+        # (invocationNum 0 at turn start, then 1, 2, ... after tool results).
+        # Only run preflight at turn start so mid-turn invocations do not clear
+        # and re-arm the consult gate after an OMI consult already ran.
+        if isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num > 0:
+            sink.write(json.dumps({}) + "\n")
+            return
         session = str(event.get("session_id") or "")
         from omind import guard
 
