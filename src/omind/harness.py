@@ -562,19 +562,56 @@ def translate_event(harness: str, event: dict[str, Any]) -> dict[str, Any]:
         out = dict(event)
         tool_call = out.get("toolCall")
         if isinstance(tool_call, dict):
-            out["tool_name"] = str(tool_call.get("name") or "")
+            raw_name = str(tool_call.get("name") or "")
+            out["tool_name"] = raw_name
             args = tool_call.get("args")
             if isinstance(args, dict):
-                agy_tool_input = dict(args)
-                if "CommandLine" in agy_tool_input and "command" not in agy_tool_input:
-                    agy_tool_input["command"] = agy_tool_input["CommandLine"]
-                if "TargetFile" in agy_tool_input and "file_path" not in agy_tool_input:
-                    agy_tool_input["file_path"] = agy_tool_input["TargetFile"]
-                elif "AbsolutePath" in agy_tool_input and "file_path" not in agy_tool_input:
-                    agy_tool_input["file_path"] = agy_tool_input["AbsolutePath"]
-                out["tool_input"] = agy_tool_input
+                if raw_name in ("call_mcp_tool", "CallMcpTool"):
+                    server = (
+                        args.get("ServerName")
+                        or args.get("serverName")
+                        or args.get("server_name")
+                        or args.get("server")
+                    )
+                    inner = (
+                        args.get("ToolName")
+                        or args.get("toolName")
+                        or args.get("tool_name")
+                        or args.get("name")
+                    )
+                    if isinstance(inner, str) and inner:
+                        nested = _first_dict_arg(
+                            args.get("Arguments"),
+                            args.get("arguments"),
+                            args.get("tool_input"),
+                            args.get("toolInput"),
+                        )
+                        out["tool_input"] = nested if nested is not None else {}
+                        if (
+                            isinstance(server, str)
+                            and server
+                            and not inner.startswith("mcp__")
+                        ):
+                            out["tool_name"] = f"mcp__{server}__{inner}"
+                        else:
+                            out["tool_name"] = inner
+                    else:
+                        out["tool_input"] = dict(args)
+                else:
+                    agy_tool_input = dict(args)
+                    if "CommandLine" in agy_tool_input and "command" not in agy_tool_input:
+                        agy_tool_input["command"] = agy_tool_input["CommandLine"]
+                    if "TargetFile" in agy_tool_input and "file_path" not in agy_tool_input:
+                        agy_tool_input["file_path"] = agy_tool_input["TargetFile"]
+                    elif "AbsolutePath" in agy_tool_input and "file_path" not in agy_tool_input:
+                        agy_tool_input["file_path"] = agy_tool_input["AbsolutePath"]
+                    elif "Path" in agy_tool_input and "file_path" not in agy_tool_input:
+                        agy_tool_input["file_path"] = agy_tool_input["Path"]
+                    out["tool_input"] = agy_tool_input
         if "session_id" not in out and "conversationId" in out:
             out["session_id"] = out["conversationId"]
+        if "tool_response" not in out and out.get("error"):
+            out["tool_response"] = {"error": out["error"]}
         workspaces = out.get("workspacePaths")
         root = ""
         if isinstance(workspaces, list) and workspaces and isinstance(workspaces[0], str):
@@ -591,9 +628,13 @@ def translate_event(harness: str, event: dict[str, Any]) -> dict[str, Any]:
         elif "cwd" not in out and root:
             out["cwd"] = root
         if "prompt" not in out:
-            prompt = agy_last_prompt(out.get("transcriptPath"))
-            if prompt:
-                out["prompt"] = prompt
+            last_input = out.get("lastUserInput")
+            if isinstance(last_input, str) and last_input.strip():
+                out["prompt"] = last_input.strip()
+            else:
+                prompt = agy_last_prompt(out.get("transcriptPath"))
+                if prompt:
+                    out["prompt"] = prompt
         tool = str(out.get("tool_name") or "")
         if tool.startswith("omi__"):
             out["tool_name"] = "mcp__" + tool

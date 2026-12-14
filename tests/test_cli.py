@@ -3,6 +3,7 @@
 """Tests for the omind package skeleton."""
 
 import io
+import json
 import re
 from pathlib import Path
 
@@ -88,6 +89,27 @@ def test_hook_subcommand_parses() -> None:
     assert args.command == "hook"
     assert args.event == "PostToolUse"
     assert args.folder == "OMI"
+    assert args.omi_dir is None
+
+
+def test_hook_subcommand_accepts_omi_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    omi = tmp_path / "CustomVault" / "OMI"
+    omi.mkdir(parents=True)
+    args = build_parser().parse_args(
+        ["hook", "PostToolUse", "--harness", "agy", "--omi-dir", str(omi)]
+    )
+    assert args.omi_dir == omi
+
+    event = {
+        "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}},
+        "conversationId": "conv-cli-omi-dir",
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    rc = main(["hook", "PostToolUse", "--harness", "agy", "--omi-dir", str(omi)])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out) == {}
 
 
 def test_hook_subcommand_rejects_unknown_event() -> None:

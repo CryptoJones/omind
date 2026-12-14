@@ -367,6 +367,63 @@ def test_run_adapter_agy_consult_clears_gate(
     guard.clear_gate("agy-gate-1")
 
 
+def test_run_adapter_agy_call_mcp_tool_consult_clears_gate(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    session = "agy-call-mcp-1"
+    guard.clear_gate(session)
+    # Non-OMI MCP calls stay gated before consult
+    other_mcp = io.StringIO(
+        json.dumps(
+            {
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {"ServerName": "github", "ToolName": "list_issues"},
+                },
+                "conversationId": session,
+            }
+        )
+    )
+    assert adapters.run_adapter(other_mcp, harness="agy") == 0
+    assert json.loads(capsys.readouterr().out)["decision"] == "deny"
+
+    # Lazy-loaded OMI consult via call_mcp_tool is allowed and clears the gate
+    consult = io.StringIO(
+        json.dumps(
+            {
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": "omi",
+                        "ToolName": "search-vault",
+                        "Arguments": {"query": "auth"},
+                    },
+                },
+                "conversationId": session,
+            }
+        )
+    )
+    assert adapters.run_adapter(consult, harness="agy") == 0
+    assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
+    assert guard.consulted_this_turn(session)
+
+    # Subsequent non-OMI tool call is now allowed
+    followup = io.StringIO(
+        json.dumps(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "ls -la"},
+                },
+                "conversationId": session,
+            }
+        )
+    )
+    assert adapters.run_adapter(followup, harness="agy") == 0
+    assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
+    guard.clear_gate(session)
+
+
 
 def test_normalize_carries_the_transcript_path_for_midturn_authorization() -> None:
     """#290: without it the guard cannot see a message the human sent mid-turn."""

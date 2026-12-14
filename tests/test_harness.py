@@ -400,3 +400,73 @@ def test_agy_cwd_beats_a_top_level_cwd_and_resolves_relative(tmp_path: Path) -> 
     assert cwd_of({"Cwd": repo}, cwd=root) == repo
     assert Path(cwd_of({"Cwd": "todo"})) == Path(root) / "todo"
     assert cwd_of({}, cwd=other) == other
+
+
+def test_translate_event_unwraps_agy_call_mcp_tool() -> None:
+    dict_event = {
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "omi",
+                "ToolName": "search-vault",
+                "Arguments": {"query": "persona voice"},
+            },
+        },
+        "conversationId": "conv-mcp-call",
+    }
+    translated = harness.translate_event("agy", dict_event)
+    assert translated["tool_name"] == "mcp__omi__search-vault"
+    assert translated["tool_input"] == {"query": "persona voice"}
+
+    str_event = {
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "omi",
+                "ToolName": "recall-note",
+                "Arguments": json.dumps({"name": "Rules.md"}),
+            },
+        },
+        "conversationId": "conv-mcp-call-str",
+    }
+    translated_str = harness.translate_event("agy", str_event)
+    assert translated_str["tool_name"] == "mcp__omi__recall-note"
+    assert translated_str["tool_input"] == {"name": "Rules.md"}
+
+    empty_args_event = {
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {"ServerName": "omi", "ToolName": "list-notes"},
+        },
+        "conversationId": "conv-mcp-call-empty",
+    }
+    translated_empty = harness.translate_event("agy", empty_args_event)
+    assert translated_empty["tool_name"] == "mcp__omi__list-notes"
+    assert translated_empty["tool_input"] == {}
+
+    other_server_event = {
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {"ServerName": "github", "ToolName": "list_issues", "Arguments": {"repo": "x"}},
+        },
+        "conversationId": "conv-mcp-call-other",
+    }
+    translated_other = harness.translate_event("agy", other_server_event)
+    assert translated_other["tool_name"] == "mcp__github__list_issues"
+    assert translated_other["tool_input"] == {"repo": "x"}
+
+
+def test_translate_event_agy_maps_path_last_user_input_and_error() -> None:
+    raw = {
+        "toolCall": {
+            "name": "read_file",
+            "args": {"Path": "/tmp/example.py"},
+        },
+        "lastUserInput": "read the file",
+        "error": "exit status 1",
+        "conversationId": "conv-agy-fields",
+    }
+    translated = harness.translate_event("agy", raw)
+    assert translated["tool_input"]["file_path"] == "/tmp/example.py"
+    assert translated["prompt"] == "read the file"
+    assert translated["tool_response"] == {"error": "exit status 1"}

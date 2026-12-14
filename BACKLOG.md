@@ -65,6 +65,13 @@ _Closed as not planned or rejected. Kept for the record; nothing here is pending
 
 ## Done
 
+### Shipped — 2026-12-13 (v10.4.6)
+
+- [x] **Antigravity (`agy`) lazy `call_mcp_tool` deadlock, `omind hook --omi-dir`, and `PreInvocation` mid-turn reset** — **v10.4.6** — _bug_ —
+  Unwrap `call_mcp_tool` in `harness.translate_event` (`FMT_AGY`), accept
+  `--omi-dir` on `omind hook`, and skip `preflight_turn` when `invocationNum > 0`
+  so `agy` hooks and lazy OMI MCP consults work end to end.
+
 ### Shipped — 2026-12-12 (v10.4.5)
 
 - [x] **Grok's rules primer never named Dix** ([#525](https://github.com/CryptoJones/omind/issues/525)) — **v10.4.5** — _bug_ —

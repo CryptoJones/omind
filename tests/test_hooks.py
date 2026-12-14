@@ -990,3 +990,53 @@ def test_run_hook_stop_agy_armed_loop(tmp_path: Path, monkeypatch: pytest.Monkey
     assert "keep working on task" in payload["reason"]
     loopguard.disarm()
 
+
+def test_run_hook_pre_invocation_agy_skips_preflight_on_followup_invocations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omind import guard
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    session = "conv-agy-invnum-1"
+    (tmp_path / "Auth Guide.md").write_text(
+        "# Auth Guide\nUse OAuth tokens for login.", encoding="utf-8"
+    )
+    start_event = {
+        "conversationId": session,
+        "invocationNum": 0,
+        "lastUserInput": "fix oauth login tokens",
+    }
+    out0 = io.StringIO()
+    rc0 = hooks.run_hook(
+        "PreInvocation",
+        tmp_path,
+        stdin=io.StringIO(json.dumps(start_event)),
+        stdout=out0,
+        harness="agy",
+    )
+    assert rc0 == 0
+    assert "injectSteps" in json.loads(out0.getvalue())
+
+    # Simulate an OMI consult clearing the gate during the turn
+    guard.mark_consulted(session)
+    assert guard.consulted_this_turn(session)
+
+    # Follow-up model call in the same turn (invocationNum > 0) must NOT re-run
+    # preflight_turn and wipe out the turn's consult state.
+    followup_event = {
+        "conversationId": session,
+        "invocationNum": 1,
+        "lastUserInput": "fix oauth login tokens",
+    }
+    out1 = io.StringIO()
+    rc1 = hooks.run_hook(
+        "PreInvocation",
+        tmp_path,
+        stdin=io.StringIO(json.dumps(followup_event)),
+        stdout=out1,
+        harness="agy",
+    )
+    assert rc1 == 0
+    assert json.loads(out1.getvalue()) == {}
+    assert guard.consulted_this_turn(session)
+
