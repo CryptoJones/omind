@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- The retired OpenClaw guard adapter (`--harness openclaw`, #425) and its selftest
+  row; nothing has invoked it since setup stopped wiring it. `omind guard status`
+  drops the always-`hard-block` capability column.
+- `extras/omi_enforce.py`, a byte-identical copy of the shipped
+  `omind/_omi_enforce.py`.
+
 ## [10.4.6] - 2026-12-13
 
 ### Fixed

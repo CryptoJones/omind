@@ -207,18 +207,6 @@ def test_run_adapter_gemini_consult_clears_gate(capsys: pytest.CaptureFixture[st
     guard.clear_gate("gm2")
 
 
-# -- 2.44.0: OpenClaw gateway (detect-only) ---------------------------------
-
-
-def test_run_adapter_openclaw_detect_only(capsys: pytest.CaptureFixture[str]) -> None:
-    payload = {"tool": "shell", "command": "gh repo delete a/b", "session": "oc1"}
-    code = adapters.run_adapter(io.StringIO(json.dumps(payload)), harness="openclaw")
-    out = capsys.readouterr().out
-    assert code == 0  # detect-only: the verdict is advisory, never aborts
-    body = json.loads(out)
-    assert body["allow"] is False and body["rule_id"]  # the deny is still reported
-
-
 def test_normalize_preserves_prompt_context() -> None:
     action = adapters.normalize_action(
         {
@@ -644,7 +632,7 @@ def _rendered_deny(harness: str, code: int, out: str) -> bool:
     data = json.loads(out)
     if fmt == harness_mod.FMT_CLAUDE_JSON:
         return bool(data.get("decision") == "block")
-    if fmt in (harness_mod.FMT_JSON_SIGNAL, harness_mod.FMT_OPENCLAW):
+    if fmt == harness_mod.FMT_JSON_SIGNAL:
         # The OpenCode plugin enforces only a rule_id outside the consult gate.
         rule_id = str(data.get("rule_id") or "")
         return data.get("allow") is False and bool(rule_id) and not rule_id.startswith("omi-gate")
