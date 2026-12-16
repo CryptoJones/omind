@@ -811,7 +811,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--harness",
         default="claude",
         help="harness whose event shape + block-output format the adapter targets "
-        "(claude, hermes, opencode, codex, gemini, deepseek, poolside, openclaw, agy); "
+        "(claude, hermes, opencode, codex, gemini, deepseek, poolside, agy, grok); "
         "default: claude",
     )
     guard.add_argument(

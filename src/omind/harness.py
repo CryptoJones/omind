@@ -24,17 +24,12 @@ from typing import Any, TextIO
 
 from omind.guard import Verdict
 
-#: Capability: can this harness HARD-BLOCK an action, or only DETECT it (log/warn)?
-CAP_HARD_BLOCK = "hard-block"
-CAP_DETECT_ONLY = "detect-only"
-
 #: Block-output format the adapter renders a deny in.
 FMT_EXIT2 = "exit2"  # Claude Code / shell hook: stderr reason + exit 2
 FMT_CLAUDE_JSON = "claude_json"  # Hermes pre_tool_call: {"decision":"block","reason"} on stdout
 FMT_JSON_SIGNAL = "json_signal"  # OpenCode plugin reads {allow, reason} JSON and throws in JS
 FMT_CODEX_HOOK = "codex_hook"  # Codex PreToolUse/PermissionRequest: hookSpecificOutput deny JSON
 FMT_GEMINI = "gemini"  # Gemini CLI BeforeTool: {"decision":"deny","reason"} on stdout, exit 0
-FMT_OPENCLAW = "openclaw"  # RETIRED (#425): no OpenClaw gateway reads this; {allow,reason,rule_id}
 # Poolside pool hook: snake_case hook_specific_output deny JSON, exit 0
 FMT_POOLSIDE = "poolside"
 # Antigravity (agy) PreToolUse: {"decision":"deny","reason"} / {"decision":"allow"}, exit 0
@@ -51,60 +46,34 @@ class HarnessSpec:
     """How one harness is wired to the harness-agnostic guard core."""
 
     name: str
-    capability: str
     block_format: str
     description: str = ""
 
-    def can_block(self) -> bool:
-        return self.capability == CAP_HARD_BLOCK
-
 
 HARNESSES: dict[str, HarnessSpec] = {
-    "claude": HarnessSpec("claude", CAP_HARD_BLOCK, FMT_EXIT2, "Claude Code PreToolUse('*')"),
-    "hermes": HarnessSpec("hermes", CAP_HARD_BLOCK, FMT_CLAUDE_JSON, "Hermes pre_tool_call hook"),
-    "opencode": HarnessSpec(
-        "opencode", CAP_HARD_BLOCK, FMT_JSON_SIGNAL, "OpenCode plugin tool.execute.before"
-    ),
-    "codex": HarnessSpec(
-        "codex", CAP_HARD_BLOCK, FMT_CODEX_HOOK, "Codex PreToolUse/PermissionRequest hook"
-    ),
-    "gemini": HarnessSpec("gemini", CAP_HARD_BLOCK, FMT_GEMINI, "Gemini CLI BeforeTool hook"),
+    "claude": HarnessSpec("claude", FMT_EXIT2, "Claude Code PreToolUse('*')"),
+    "hermes": HarnessSpec("hermes", FMT_CLAUDE_JSON, "Hermes pre_tool_call hook"),
+    "opencode": HarnessSpec("opencode", FMT_JSON_SIGNAL, "OpenCode plugin tool.execute.before"),
+    "codex": HarnessSpec("codex", FMT_CODEX_HOOK, "Codex PreToolUse/PermissionRequest hook"),
+    "gemini": HarnessSpec("gemini", FMT_GEMINI, "Gemini CLI BeforeTool hook"),
     # DSH (DeepSeek Harness) hard-blocks at the `tools/pre-execute` waterfall via
     # its Cordis guard plugin (omind-guard.dsh.js), which denies before dispatch.
     # Uses json_signal (exit-code + {allow,reason,rule_id} JSON) like OpenCode,
     # so the JS plugin can enforce both hard-rule denies AND the consult-gate.
-    "deepseek": HarnessSpec(
-        "deepseek", CAP_HARD_BLOCK, FMT_JSON_SIGNAL, "DSH tools/pre-execute guard plugin"
-    ),
+    "deepseek": HarnessSpec("deepseek", FMT_JSON_SIGNAL, "DSH tools/pre-execute guard plugin"),
     # Poolside's `pool` CLI (>= 1.0.16) ships Claude-shaped lifecycle hooks under
     # a `hooks:` key in settings.yaml (#311; supersedes the ACP-proxy plan in
     # #304). PreToolUse hard-blocks: a snake_case `hook_specific_output` deny on
     # stdout (exit 0) drops the tool call and the reason is shown to the model —
     # live-verified against pool 1.0.16 on 2026-09-08.
-    "poolside": HarnessSpec(
-        "poolside", CAP_HARD_BLOCK, FMT_POOLSIDE, "Poolside pool PreToolUse hook"
-    ),
-    "agy": HarnessSpec("agy", CAP_HARD_BLOCK, FMT_AGY, "Antigravity CLI PreToolUse hook"),
-    "antigravity": HarnessSpec(
-        "antigravity", CAP_HARD_BLOCK, FMT_AGY, "Antigravity CLI PreToolUse hook"
-    ),
+    "poolside": HarnessSpec("poolside", FMT_POOLSIDE, "Poolside pool PreToolUse hook"),
+    "agy": HarnessSpec("agy", FMT_AGY, "Antigravity CLI PreToolUse hook"),
+    "antigravity": HarnessSpec("antigravity", FMT_AGY, "Antigravity CLI PreToolUse hook"),
     # Grok Build (the `grok` CLI) speaks Claude-shaped hook names but a camelCase
     # payload (`toolName`, `toolInput`, `sessionId`, `hookEventName`). It also
     # runs Claude Code's hooks via compatibility and feeds them that same
     # payload. PreToolUse hard-blocks on stdout `{"decision":"deny","reason"}`.
-    "grok": HarnessSpec("grok", CAP_HARD_BLOCK, FMT_GROK, "Grok Build PreToolUse hook"),
-    # RETIRED (#425): the "POST /hooks/agent gateway" this described does not
-    # exist. OpenClaw has no shell-command hooks (tool gating is the in-process
-    # plugin hook before_tool_call) and rejects the hooks.agent entry omind used
-    # to write, so setup no longer wires it and nothing invokes this adapter.
-    # Kept only because `omind guard selftest` and the adapter's last-resort
-    # tables still list it; a real OpenClaw guard would be a plugin.
-    "openclaw": HarnessSpec(
-        "openclaw",
-        CAP_DETECT_ONLY,
-        FMT_OPENCLAW,
-        "retired: OpenClaw has no shell-command hooks; nothing invokes this (#425)",
-    ),
+    "grok": HarnessSpec("grok", FMT_GROK, "Grok Build PreToolUse hook"),
 }
 
 
@@ -187,17 +156,6 @@ def render_decision(
                         "permission_decision_reason": f"BLOCKED by {verdict.reason}",
                     }
                 }
-            )
-            + "\n"
-        )
-        return 0
-    if fmt == FMT_OPENCLAW:
-        # RETIRED (#425): no OpenClaw gateway reads this; setup no longer wires
-        # it (see the "openclaw" HarnessSpec). Kept advisory (exit 0) so the
-        # selftest row stays stable.
-        out.write(
-            json.dumps(
-                {"allow": verdict.allow, "reason": verdict.reason, "rule_id": verdict.rule_id}
             )
             + "\n"
         )
@@ -787,11 +745,6 @@ _SELFTEST_CASES: tuple[tuple[str, dict[str, Any], bool], ...] = (
             "tool_input": {"cmd": "gh repo delete acme/widget"},
             "session_id": "st",
         },
-        True,
-    ),
-    (
-        "openclaw",
-        {"tool": "shell", "command": "gh repo delete a/b", "session": "st"},
         True,
     ),
     (

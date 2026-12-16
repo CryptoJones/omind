@@ -3,7 +3,7 @@
 """Harness-agnostic guard adapter — Phase 4 of the enforcement roadmap.
 
 The decision core (:mod:`omind.guard`) is already harness-agnostic; the roadmap's
-Phase 4 is to give every *other* agent (Hermes Agent, OpenClaw, OpenCode) the
+Phase 4 is to give every *other* agent (Hermes Agent, OpenCode) the
 same thin front the Claude Code adapter (``omi-guard.sh``) has, so a rule learned
 under one agent enforces under all of them. Rather than a bespoke script per
 harness, this module normalizes any harness's pre-action event into the single
@@ -80,7 +80,7 @@ def normalize_action(event: dict[str, Any]) -> dict[str, Any]:
     """Map a harness pre-action event into the guard's action schema.
 
     Tolerant of the field-name variations across Claude Code (``tool_name`` +
-    ``tool_input.command`` + ``session_id``), Hermes, OpenClaw, OpenCode,
+    ``tool_input.command`` + ``session_id``), Hermes, OpenCode,
     and Antigravity (``toolCall.name`` + ``toolCall.args.CommandLine`` +
     ``conversationId``), so every harness funnels into the same decision.
     """
@@ -274,14 +274,6 @@ _LAST_RESORT_DENY: dict[str, tuple[str, str, int]] = {
         "",
         0,
     ),
-    "openclaw": (
-        json.dumps(
-            {"allow": False, "reason": _LAST_RESORT_REASON, "rule_id": guard.GUARD_ERROR_RULE}
-        )
-        + "\n",
-        "",
-        0,
-    ),
     "agy": (json.dumps({"decision": "deny", "reason": _LAST_RESORT_REASON}) + "\n", "", 0),
     "grok": (
         json.dumps({"decision": "deny", "reason": f"OMI guard: {_LAST_RESORT_REASON}"}) + "\n",
@@ -291,7 +283,6 @@ _LAST_RESORT_DENY: dict[str, tuple[str, str, int]] = {
 }
 _LAST_RESORT_ALLOW: dict[str, str] = {
     "json_signal": json.dumps({"allow": True, "reason": "", "rule_id": ""}) + "\n",
-    "openclaw": json.dumps({"allow": True, "reason": "", "rule_id": ""}) + "\n",
     "agy": json.dumps({"decision": "allow"}) + "\n",
 }
 

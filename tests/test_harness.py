@@ -19,19 +19,10 @@ def test_specs_and_fallback() -> None:
     assert harness.spec_for("claude").block_format == harness.FMT_EXIT2
     assert harness.spec_for("codex").block_format == harness.FMT_CODEX_HOOK
     assert harness.spec_for("gemini").block_format == harness.FMT_GEMINI
-    assert harness.spec_for("openclaw").block_format == harness.FMT_OPENCLAW
     assert harness.spec_for("agy").block_format == harness.FMT_AGY
     assert harness.spec_for("antigravity").block_format == harness.FMT_AGY
     assert harness.spec_for("grok").block_format == harness.FMT_GROK
     assert harness.spec_for("unknown-harness").name == "claude"  # safe fallback
-    # Gemini's BeforeTool hook hard-blocks; OpenClaw is detect-only until a live
-    # gateway is confirmed to enforce a deny (issue #88).
-    assert harness.spec_for("gemini").can_block() is True
-    assert harness.spec_for("agy").can_block() is True
-    assert harness.spec_for("openclaw").can_block() is False
-    assert all(
-        s.can_block() for k, s in harness.HARNESSES.items() if k != "openclaw"
-    )
 
 
 def _render(verdict: guard.Verdict, fmt: str, *, event: str = "") -> tuple[int, str, str]:
@@ -119,17 +110,6 @@ def test_render_agy() -> None:
     assert json.loads(out) == {"decision": "allow"}
 
 
-def test_render_openclaw_detect_only() -> None:
-    # OpenClaw's gateway reads an {allow,reason,rule_id} JSON; detect-only means we
-    # always exit 0 (advisory) even on a deny — issue #88.
-    deny = guard.Verdict(allow=False, reason="r", rule_id="gh-pr-create-merge")
-    code, out, _ = _render(deny, harness.FMT_OPENCLAW)
-    assert code == 0  # detect-only: never abort the process
-    assert json.loads(out) == {"allow": False, "reason": "r", "rule_id": "gh-pr-create-merge"}
-    code, out, _ = _render(guard.Verdict(allow=True), harness.FMT_OPENCLAW)
-    assert code == 0 and json.loads(out)["allow"] is True
-
-
 def test_selftest_all_pass() -> None:
     results = harness.run_selftest()
     assert {r["harness"] for r in results} == {
@@ -140,7 +120,6 @@ def test_selftest_all_pass() -> None:
         "gemini",
         "deepseek",
         "poolside",
-        "openclaw",
         "agy",
         "grok",
     }
@@ -156,7 +135,6 @@ def test_selftest_all_pass() -> None:
     assert '"decision": "deny"' in by["gemini"]["rendered"]  # gemini deny shape rendered
     assert by["poolside"]["format"] == harness.FMT_POOLSIDE
     assert '"permission_decision": "deny"' in by["poolside"]["rendered"]  # snake_case deny
-    assert by["openclaw"]["format"] == harness.FMT_OPENCLAW
     assert by["agy"]["format"] == harness.FMT_AGY
     assert '"decision": "deny"' in by["agy"]["rendered"]
     assert by["grok"]["format"] == harness.FMT_GROK
@@ -173,7 +151,7 @@ def test_run_guard_selftest_action() -> None:
 
 def test_poolside_spec_and_render() -> None:
     spec = harness.spec_for("poolside")
-    assert spec.block_format == harness.FMT_POOLSIDE and spec.can_block() is True
+    assert spec.block_format == harness.FMT_POOLSIDE
     deny = guard.Verdict(allow=False, reason="omi-guard (hard): no", rule_id="gh-repo-delete")
     code, out, err = _render(deny, harness.FMT_POOLSIDE)
     assert code == 0 and err == ""  # the deny is in the JSON, not the exit code

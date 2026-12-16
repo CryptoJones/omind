@@ -6072,7 +6072,7 @@ def _config_protection() -> list[tuple[str, bool]]:
 
 
 def _run_status() -> int:
-    """``omind guard status``: the harnesses omind can guard + their capability."""
+    """``omind guard status``: the harnesses omind can guard + their block format."""
     from omind import harness as harness_mod
 
     remaining = pause_remaining()
@@ -6082,10 +6082,7 @@ def _run_status() -> int:
             "(hard blocks still on) — `omind guard resume` to re-arm\n"
         )
     for name, spec in harness_mod.HARNESSES.items():
-        sys.stdout.write(
-            f"  {name:10} capability={spec.capability:11} "
-            f"format={spec.block_format:12} — {spec.description}\n"
-        )
+        sys.stdout.write(f"  {name:10} format={spec.block_format:12} — {spec.description}\n")
     from omind import embed
 
     es = embed.status()
