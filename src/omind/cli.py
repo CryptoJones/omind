@@ -30,18 +30,17 @@ import os
 import shlex
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from omind import __version__, loopguard
-from omind.agents import AGENT_CHOICES, diagnose_for, run_setup_for
-from omind.guard import run_guard
-from omind.hooks import ALL_HOOK_EVENTS, run_hook
-from omind.provision import (
-    CheckResult,
-    ProvisionError,
-    SetupConfig,
-    default_vault_path,
-    run_doctor,
-)
+from omind import __version__
+from omind.paths import default_vault_path
+
+# Subcommand modules load lazily: agents/provision cost ~130 ms at import, and
+# the hot `guard`/`hook` paths never need them (#529).
+if TYPE_CHECKING:
+    from omind.provision import CheckResult, SetupConfig
+
+_Subparsers = argparse._SubParsersAction  # one alias for the helper annotations
 
 
 def _add_vault_args(p: argparse.ArgumentParser) -> None:
@@ -61,7 +60,112 @@ def _add_vault_args(p: argparse.ArgumentParser) -> None:
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _add_hook_parser(sub: _Subparsers[argparse.ArgumentParser]) -> None:
+    from omind.hooks import ALL_HOOK_EVENTS
+
+    hook = sub.add_parser(
+        "hook",
+        help="(internal) record an agent action into the OMI journal, or emit "
+        "session priming",
+    )
+    hook.add_argument(
+        "event",
+        choices=list(ALL_HOOK_EVENTS),
+        help="the hook event name (Claude Code: PostToolUse/Stop/SessionStart; "
+        "Hermes Agent: pre_llm_call)",
+    )
+    hook.add_argument(
+        "--harness",
+        default="claude",
+        help="harness whose event shape + reply format this hook speaks "
+        "(claude, poolside, agy); default: claude",
+    )
+    hook.add_argument(
+        "--omi-dir",
+        type=Path,
+        default=None,
+        help="OMI folder (overrides --vault/--folder)",
+    )
+    _add_vault_args(hook)
+
+
+def _add_guard_parser(sub: _Subparsers[argparse.ArgumentParser]) -> None:
+    guard = sub.add_parser(
+        "guard",
+        help="(internal) OMI-compliance enforcement decision for an agent "
+        "action; called by the per-harness guard adapters",
+    )
+    guard.add_argument(
+        "action",
+        choices=(
+            "check",
+            "reset",
+            "preflight",
+            "learn",
+            "escalate",
+            "verify",
+            "suggest",
+            "adapter",
+            "selftest",
+            "export-corpus",
+            "log",
+            "policy",
+            "explain",
+            "status",
+            "pause",
+            "resume",
+            "repair",
+        ),
+        help="check/reset/preflight the gate; learn/escalate rules (the learning loop); "
+        "verify judges a consult; suggest is the hook's message GENERATOR (run bare it "
+        "prints a 'BLOCKED by omi-gate' line as normal output — that is its product, "
+        "not a refusal of your command); adapter "
+        "normalizes another harness's event; selftest replays canned events; "
+        "export-corpus emits fine-tuning JSONL; log/policy/status inspect the "
+        "compliance log, active rules, and guardable harnesses; explain dry-runs a "
+        "command (--command); pause/resume time-box off the consult-gate + verifier "
+        "for mission-critical speed (--for; hard blocks stay on); repair "
+        "re-provisions a wedged guard hook-set",
+    )
+    guard.add_argument(
+        "--omi-dir",
+        type=Path,
+        default=None,
+        help="OMI folder for actions that read/write notes (learn/verify/suggest); "
+        "defaults to the standard vault's OMI folder",
+    )
+    guard.add_argument(
+        "--harness",
+        default="claude",
+        help="harness whose event shape + block-output format the adapter targets "
+        "(claude, hermes, opencode, codex, gemini, deepseek, poolside, openclaw, agy); "
+        "default: claude",
+    )
+    guard.add_argument(
+        "--command",
+        dest="guard_command",
+        default="",
+        help="the command to dry-run (for `guard explain`)",
+    )
+    guard.add_argument(
+        "--limit", type=int, default=20, help="max compliance-log rows (for `guard log`)"
+    )
+    guard.add_argument(
+        "--for",
+        dest="pause_for",
+        default="",
+        help="pause duration for `guard pause` (e.g. 30m, 2h, 90s, or a bare number "
+        "= minutes; default 30m)",
+    )
+    guard.add_argument(
+        "--explain",
+        action="store_true",
+        help="for `guard verify`: print the relevance score/threshold/band "
+        "diagnostic (debug a REQUIRE-mode false negative) instead of judging",
+    )
+
+
+def _base_parser() -> tuple[argparse.ArgumentParser, _Subparsers[argparse.ArgumentParser]]:
     parser = argparse.ArgumentParser(
         prog="omind",
         description="OMI/Obsidian memory tooling for AI agents.",
@@ -71,6 +175,24 @@ def build_parser() -> argparse.ArgumentParser:
         dest="command",
         metavar="{help,setup,quickstart,serve,doctor,self-update,backup,ai,export,import,reindex,maintain,note,rollup,recover,hook}",
     )
+    return parser, sub
+
+
+def _fast_parser() -> argparse.ArgumentParser:
+    """Just `--version`, `hook` and `guard`: the per-tool-call hot path skips the
+    full parser, whose agent choices import omind.agents (#529). The subparsers
+    come from the same builders, so their flags, defaults and help match."""
+    parser, sub = _base_parser()
+    _add_hook_parser(sub)
+    _add_guard_parser(sub)
+    return parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    from omind import loopguard
+    from omind.agents import AGENT_CHOICES
+
+    parser, sub = _base_parser()
 
     help_p = sub.add_parser(
         "help",
@@ -523,6 +645,15 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument(
         "--emit", type=Path, help="--needle: also write every arm's exact prompt to this directory"
     )
+    bench.add_argument(
+        "--cli",
+        action="store_true",
+        help="time the per-tool-call CLI hot paths (--version, guard check/reset, "
+        "hook PostToolUse) as subprocesses against a temp sandbox (#529)",
+    )
+    bench.add_argument(
+        "--runs", type=int, default=5, help="--cli: runs per command; reports the median"
+    )
     bench.add_argument("--json", action="store_true", help="emit measurements as JSON")
     _add_vault_args(bench)
 
@@ -710,30 +841,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_vault_args(rollup)
 
-    hook = sub.add_parser(
-        "hook",
-        help="(internal) record an agent action into the OMI journal, or emit "
-        "session priming",
-    )
-    hook.add_argument(
-        "event",
-        choices=list(ALL_HOOK_EVENTS),
-        help="the hook event name (Claude Code: PostToolUse/Stop/SessionStart; "
-        "Hermes Agent: pre_llm_call)",
-    )
-    hook.add_argument(
-        "--harness",
-        default="claude",
-        help="harness whose event shape + reply format this hook speaks "
-        "(claude, poolside, agy); default: claude",
-    )
-    hook.add_argument(
-        "--omi-dir",
-        type=Path,
-        default=None,
-        help="OMI folder (overrides --vault/--folder)",
-    )
-    _add_vault_args(hook)
+    _add_hook_parser(sub)
 
     loop = sub.add_parser(
         "loop",
@@ -763,79 +871,7 @@ def build_parser() -> argparse.ArgumentParser:
         "defaults to $CLAUDE_SESSION_ID). Prevents trapping concurrent sessions.",
     )
 
-    guard = sub.add_parser(
-        "guard",
-        help="(internal) OMI-compliance enforcement decision for an agent "
-        "action; called by the per-harness guard adapters",
-    )
-    guard.add_argument(
-        "action",
-        choices=(
-            "check",
-            "reset",
-            "preflight",
-            "learn",
-            "escalate",
-            "verify",
-            "suggest",
-            "adapter",
-            "selftest",
-            "export-corpus",
-            "log",
-            "policy",
-            "explain",
-            "status",
-            "pause",
-            "resume",
-            "repair",
-        ),
-        help="check/reset/preflight the gate; learn/escalate rules (the learning loop); "
-        "verify judges a consult; suggest is the hook's message GENERATOR (run bare it "
-        "prints a 'BLOCKED by omi-gate' line as normal output — that is its product, "
-        "not a refusal of your command); adapter "
-        "normalizes another harness's event; selftest replays canned events; "
-        "export-corpus emits fine-tuning JSONL; log/policy/status inspect the "
-        "compliance log, active rules, and guardable harnesses; explain dry-runs a "
-        "command (--command); pause/resume time-box off the consult-gate + verifier "
-        "for mission-critical speed (--for; hard blocks stay on); repair "
-        "re-provisions a wedged guard hook-set",
-    )
-    guard.add_argument(
-        "--omi-dir",
-        type=Path,
-        default=None,
-        help="OMI folder for actions that read/write notes (learn/verify/suggest); "
-        "defaults to the standard vault's OMI folder",
-    )
-    guard.add_argument(
-        "--harness",
-        default="claude",
-        help="harness whose event shape + block-output format the adapter targets "
-        "(claude, hermes, opencode, codex, gemini, deepseek, poolside, openclaw, agy); "
-        "default: claude",
-    )
-    guard.add_argument(
-        "--command",
-        dest="guard_command",
-        default="",
-        help="the command to dry-run (for `guard explain`)",
-    )
-    guard.add_argument(
-        "--limit", type=int, default=20, help="max compliance-log rows (for `guard log`)"
-    )
-    guard.add_argument(
-        "--for",
-        dest="pause_for",
-        default="",
-        help="pause duration for `guard pause` (e.g. 30m, 2h, 90s, or a bare number "
-        "= minutes; default 30m)",
-    )
-    guard.add_argument(
-        "--explain",
-        action="store_true",
-        help="for `guard verify`: print the relevance score/threshold/band "
-        "diagnostic (debug a REQUIRE-mode false negative) instead of judging",
-    )
+    _add_guard_parser(sub)
 
     selfupdate = sub.add_parser(
         "self-update", help="check GitHub for a newer omind and reinstall it"
@@ -859,6 +895,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_setup(args: argparse.Namespace) -> int:
+    from omind.agents import run_setup_for
+    from omind.provision import ProvisionError, SetupConfig
+
     config = SetupConfig(
         vault=args.vault,
         folder=args.folder,
@@ -877,6 +916,7 @@ def _run_setup(args: argparse.Namespace) -> int:
 
 
 def _run_quickstart(args: argparse.Namespace) -> int:
+    from omind.provision import SetupConfig
     from omind.quickstart import build_quickstart
 
     config = SetupConfig(
@@ -891,6 +931,7 @@ def _run_quickstart(args: argparse.Namespace) -> int:
 
 def _diagnose_with_backup(config: SetupConfig) -> list[CheckResult]:
     """The agent's wiring checks plus index, backup, and mesh checks."""
+    from omind.agents import diagnose_for
     from omind.backup import diagnose_backup
     from omind.mesh import diagnose_mesh
 
@@ -905,6 +946,7 @@ def _diagnose_with_backup(config: SetupConfig) -> list[CheckResult]:
 def _diagnose_search_index(config: SetupConfig) -> list[CheckResult]:
     """Report whether hybrid retrieval is healthy, without mutating its cache."""
     from omind import embed, searchindex
+    from omind.provision import CheckResult
 
     omi_dir = (config.vault / config.folder).expanduser()
     health = searchindex.health(omi_dir)
@@ -1005,6 +1047,8 @@ def _human_duration(seconds: float) -> str:
 
 
 def _run_doctor(args: argparse.Namespace) -> int:
+    from omind.provision import SetupConfig, run_doctor
+
     config = SetupConfig(
         vault=args.vault,
         folder=args.folder,
@@ -1045,6 +1089,8 @@ def _run_backup(args: argparse.Namespace) -> int:
                 print(f"  [{symbols[result.level]}] {result.message}")
             return 1 if any(r.level == "fail" for r in results) else 0
         # install-timer
+        from omind.provision import SetupConfig
+
         install_timer(SetupConfig(vault=args.vault, folder=args.folder))
         return 0
     except BackupError as exc:
@@ -1442,7 +1488,9 @@ def _run_bench(args: argparse.Namespace) -> int:
     from omind import bench
 
     omi_dir = (args.vault / args.folder).expanduser()
-    if args.needle:
+    if args.cli:
+        report = bench.run_cli_latency(runs=args.runs)
+    elif args.needle:
         from omind import needle
 
         if args.transcript is None:
@@ -1863,6 +1911,8 @@ def _run_consolidate(args: argparse.Namespace) -> int:
 
 
 def _run_hook(args: argparse.Namespace) -> int:
+    from omind.hooks import run_hook
+
     omi_dir = (
         args.omi_dir.expanduser()
         if args.omi_dir is not None
@@ -1874,6 +1924,8 @@ def _run_hook(args: argparse.Namespace) -> int:
 
 def _run_loop(args: argparse.Namespace) -> int:
     """Operator switch for the autonomous-loop guard (arm/disarm/status)."""
+    from omind import loopguard
+
     if args.action == "arm":
         session = args.session or os.environ.get("CLAUDE_SESSION_ID")
         st = loopguard.arm(
@@ -1936,7 +1988,9 @@ def main(argv: list[str] | None = None) -> int:
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(Exception):
                 stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
-    parser = build_parser()
+    argv = sys.argv[1:] if argv is None else argv
+    fast = argv[:1] in (["guard"], ["hook"], ["--version"])
+    parser = _fast_parser() if fast else build_parser()
     args = parser.parse_args(argv)
     if args.command == "help":
         return _run_help(args)
@@ -2006,6 +2060,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "loop":
         return _run_loop(args)
     if args.command == "guard":
+        from omind.guard import run_guard
+
         omi_dir = args.omi_dir if args.omi_dir is not None else (default_vault_path() / "OMI")
         return run_guard(
             args.action,
