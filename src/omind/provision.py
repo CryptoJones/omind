@@ -39,6 +39,7 @@ from omind import __version__, filelock, guard, paths, policy, seeds
 from omind.hooks import HANDLED_EVENTS, JOURNAL_DIRNAME, command_is_omind_hook
 from omind.hooks import failure_log_path as hook_failure_log_path
 from omind.journal import find_stray_journals, migrate_journals
+from omind.paths import default_vault_path as default_vault_path  # re-export
 from omind.proc import run_command
 
 #: Identifies enforce-hook commands inside hook entries.
@@ -740,11 +741,6 @@ def _guard_test_isolation(target: Path) -> None:
             f"omind refused to write {target} outside {tmp} during a test — "
             "isolate HOME and CLAUDE_CONFIG_DIR in the test fixture (2.40.1 guard)"
         )
-
-
-def default_vault_path() -> Path:
-    """The conventional Obsidian vault location, cross-platform."""
-    return Path.home() / "Documents" / "Obsidian Vault"
 
 
 def claude_config_path() -> Path:

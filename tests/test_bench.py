@@ -124,3 +124,21 @@ def test_precision_report_handles_no_matching_labelled_notes(tmp_path: Path) -> 
     report = bench.run_precision(_vault(tmp_path), cases=(("unknown", "Absent.md"),))
     by_name = {measurement.name: measurement for measurement in report.measurements}
     assert by_name["precision cases"].value == 0
+
+
+def test_cli_latency_times_the_hot_paths_in_a_sandbox() -> None:
+    # #529: subprocess timings only — no threshold, the numbers are hardware's.
+    report = bench.run_cli_latency(runs=1)
+    by_name = {m.name: m for m in report.measurements}
+    assert set(by_name) == {
+        "omind --version",
+        "omind guard check",
+        "omind guard reset",
+        "omind hook PostToolUse",
+    }
+    assert all(m.unit == "ms" and m.value > 0 for m in by_name.values())
+    # --version, reset and the hook never fail; check may allow (0) or gate (2).
+    assert by_name["omind --version"].detail == "exit 0"
+    assert by_name["omind guard reset"].detail == "exit 0"
+    assert by_name["omind hook PostToolUse"].detail == "exit 0"
+    assert by_name["omind guard check"].detail in {"exit 0", "exit 2"}

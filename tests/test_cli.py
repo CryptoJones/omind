@@ -2,9 +2,13 @@
 # Copyright 2026 Aaron K. Clark
 """Tests for the omind package skeleton."""
 
+import argparse
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -356,3 +360,72 @@ def test_doctor_warns_when_semantic_search_is_off(
     # The reason already carries the install command; saying it twice is what a
     # real Windows install actually printed.
     assert message.count("omind[embed]") == 1
+
+
+# --- #529: lazy subcommand imports and the guard/hook fast path ------------
+
+_HEAVY = ("omind.agents", "omind.provision")
+
+
+def _loaded_after(code: str, tmp_path: Path, stdin: str = "") -> list[str]:
+    """Run ``code`` in a fresh interpreter (pytest has already imported
+    everything) and return which heavy modules it left in sys.modules."""
+    probe = f"[m for m in {_HEAVY!r} if m in sys.modules]"
+    script = f"{code}\nimport json, sys\nprint(json.dumps({probe}))"
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        check=True,
+    ).stdout
+    return list(json.loads(out.strip().splitlines()[-1]))
+
+
+def test_importing_cli_skips_agents_and_provision(tmp_path: Path) -> None:
+    assert _loaded_after("import omind.cli", tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "event"),
+    [
+        (["guard", "check"], {"tool": "Bash", "command": "ls", "session": "t"}),
+        (["guard", "reset"], {"session": "t"}),
+        (["hook", "PostToolUse"], {"hook_event_name": "PostToolUse", "tool_name": "Bash"}),
+    ],
+)
+def test_guard_and_hook_dispatch_without_agents(
+    tmp_path: Path, argv: list[str], event: dict[str, str]
+) -> None:
+    omi = (tmp_path / "OMI").as_posix()
+    code = f"from omind.cli import main\nmain({[*argv, '--omi-dir', omi]!r})"
+    assert _loaded_after(code, tmp_path, stdin=json.dumps(event)) == []
+
+
+def test_fast_parser_matches_the_full_parser() -> None:
+    from omind.cli import _fast_parser
+
+    def subparsers(p: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+        for action in p._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                return dict(action.choices)
+        return {}
+
+    full, fast = subparsers(build_parser()), subparsers(_fast_parser())
+    assert set(fast) == {"guard", "hook"}
+    for name in fast:
+        assert fast[name].format_help() == full[name].format_help()
+    for argv in (
+        ["guard", "check"],
+        ["guard", "pause", "--for", "2h", "--harness", "codex"],
+        ["hook", "PostToolUse", "--harness", "agy", "--folder", "X"],
+    ):
+        assert _fast_parser().parse_args(argv) == build_parser().parse_args(argv)

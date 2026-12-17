@@ -11,6 +11,19 @@ _Mirrors the [GitHub Issues tab](https://github.com/CryptoJones/omind/issues).
 All open items are sequenced by priority (Priority 1 to 7) so future agents know
 the exact order of operations._
 
+#### Epic: cut `omind guard check` / hook latency in pure Python ([#528](https://github.com/CryptoJones/omind/issues/528))
+
+_Groomed 2026-12-16: no Rust port, no daemon. Remove the measured waste in the per-tool-call
+paths (eager CLI imports, full-parser build, deferred regex compiles) and measure it with
+`omind bench --cli`. No timing gates in CI._
+
+- [x] **Lazy-import CLI subcommands and add hook latency benchmarks** ([#529](https://github.com/CryptoJones/omind/issues/529)) — _perf_ —
+  `import omind.cli` no longer loads `omind.agents`/`omind.provision` (~175 ms → ~43 ms);
+  `guard`/`hook`/`--version` parse with a small parser built from the same subparser builders, so
+  their flags and help are unchanged. `default_vault_path()` moved to `paths.py`.
+  `omind bench --cli [--runs N]` reports median subprocess latency of `--version`, `guard check`,
+  `guard reset` and `hook PostToolUse` against a temp sandbox.
+
 ## Not planned
 
 _Closed as not planned or rejected. Kept for the record; nothing here is pending, so these items have no checkbox._

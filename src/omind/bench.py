@@ -22,6 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import statistics
+import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -694,6 +699,81 @@ def run_write_context(
                 len(write.related),
                 "count",
                 "; ".join(f"{r.name}: {r.title[:50]}" for r in write.related[:3]),
+            )
+    return report
+
+
+def _cli_cases(omi: Path) -> list[tuple[str, list[str], dict[str, Any] | None]]:
+    """``(label, argv, stdin event)`` for each hot CLI path an agent pays per call."""
+    session = "omind-bench"
+    return [
+        ("--version", ["--version"], None),
+        (
+            "guard check",
+            ["guard", "check", "--omi-dir", str(omi)],
+            {"tool": "Bash", "command": "ls", "session": session, "is_omi_consult": False},
+        ),
+        ("guard reset", ["guard", "reset"], {"session": session, "prompt": "bench"}),
+        (
+            "hook PostToolUse",
+            ["hook", "PostToolUse", "--omi-dir", str(omi)],
+            {
+                "hook_event_name": "PostToolUse",
+                "session_id": session,
+                "tool_name": "Bash",
+                "tool_input": {"command": "ls"},
+                "tool_response": {"success": True},
+            },
+        ),
+    ]
+
+
+def run_cli_latency(*, runs: int = 5) -> Report:
+    """Median wall time of ``python -m omind`` on the per-tool-call hot paths.
+
+    Each case is a fresh subprocess, so interpreter start-up and import cost are
+    included — that is what a hook pays. Everything runs against a throwaway
+    HOME, vault, state and temp dir, so the real gate, journal and compliance log
+    are never touched. (``guard reset`` still reaps the prototype guard's stale
+    ``omi-gate-*`` files from the hardcoded ``/tmp``, as every real reset does.)
+    """
+    runs = max(1, runs)
+    with tempfile.TemporaryDirectory(prefix="omind-bench-") as tmp:
+        root = Path(tmp)
+        omi = root / "home" / "Documents" / "Obsidian Vault" / "OMI"
+        omi.mkdir(parents=True)
+        env = {
+            **os.environ,
+            "HOME": str(root / "home"),
+            "USERPROFILE": str(root / "home"),
+            "XDG_STATE_HOME": str(root / "state"),
+            **{name: str(root) for name in ("TMPDIR", "TEMP", "TMP")},
+        }
+        report = Report(vault=f"CLI latency, {runs} run(s) each, temp sandbox")
+        for label, argv, event in _cli_cases(omi):
+            stdin = json.dumps(event) if event is not None else ""
+            times: list[float] = []
+            codes: set[int] = set()
+            for i in range(runs + 1):  # the first run warms the bytecode cache
+                elapsed, proc = _timed(
+                    lambda argv=argv, stdin=stdin: subprocess.run(
+                        [sys.executable, "-m", "omind", *argv],
+                        input=stdin,
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                        cwd=root,
+                        timeout=120,
+                    )
+                )
+                if i:
+                    times.append(elapsed)
+                    codes.add(proc.returncode)
+            report.add(
+                f"omind {label}",
+                statistics.median(times),
+                "ms",
+                "exit " + "/".join(str(c) for c in sorted(codes)),
             )
     return report
 

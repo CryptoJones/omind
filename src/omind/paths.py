@@ -96,6 +96,11 @@ def atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None
     atomic_write_bytes(path, text.encode("utf-8"), mode=mode)
 
 
+def default_vault_path() -> Path:
+    """The conventional Obsidian vault location, cross-platform."""
+    return Path.home() / "Documents" / "Obsidian Vault"
+
+
 def state_dir() -> Path:
     """omind's state directory: ``$XDG_STATE_HOME/omind`` or ``~/.local/state/omind``."""
     env = os.environ.get("XDG_STATE_HOME")

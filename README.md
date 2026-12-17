@@ -498,6 +498,7 @@ omind reindex --index-only     # refresh the derived index (search does this too
 omind bench                    # latency, MCP schema size, and token cost
 omind bench --quality          # labelled recall@1 / recall@5 / MRR
 omind bench --precision        # what the per-turn preflight would inject unbidden
+omind bench --cli              # median latency of --version, guard check/reset, hook PostToolUse
 omind audit                    # every context-spending surface vs. a declared threshold; exit 1 on a fail
 omind bench --needle --transcript SESSION.jsonl   # A/B: does the preflight cost the model recall?
 ```
